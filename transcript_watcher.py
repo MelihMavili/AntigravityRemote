@@ -182,6 +182,7 @@ class TranscriptWatcher:
     partial_line: str = ""
     agent_status: str = "IDLE"
     recent_messages: list[dict[str, Any]] = field(default_factory=list)
+    _seen_artifacts: dict[str, float] = field(default_factory=dict)
     _task: asyncio.Task[None] | None = None
     _stop_event: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -212,6 +213,7 @@ class TranscriptWatcher:
 
         _, conv_id, path = candidates[0]
         self._attach_file(conv_id, path, emit_new=False)
+        self._seed_existing_artifacts()
         logger.info(
             "Attached to transcript %s (%d recent messages, status=%s, offset=%d)",
             path,
@@ -320,6 +322,7 @@ class TranscriptWatcher:
                 if latest_mtime > current_mtime + 0.5:
                     logger.info("Switching active transcript to %s", latest_path)
                     self._attach_file(latest_conv_id, latest_path, emit_new=False)
+                    self._seed_existing_artifacts()
                     await self.on_event(
                         {
                             "event": "conversation_switched",
@@ -345,6 +348,7 @@ class TranscriptWatcher:
             self.partial_line = ""
 
         if size == self.byte_offset:
+            await self._scan_new_artifacts()
             return
 
         try:
@@ -382,3 +386,95 @@ class TranscriptWatcher:
 
         if self.agent_status != prev_status:
             await self.on_event({"event": "status", "status": self.agent_status})
+
+        await self._scan_new_artifacts()
+
+    def _active_brain_dir(self) -> Path | None:
+        if self.active_path is None:
+            return None
+        # active_path is <brain>/<conv_id>/.system_generated/logs/transcript*.jsonl
+        try:
+            return self.active_path.parent.parent.parent
+        except Exception:
+            return None
+
+    def _seed_existing_artifacts(self) -> None:
+        """Record mtimes of existing session images/reports so old files are not replayed."""
+        self._seen_artifacts.clear()
+        dirs_to_watch = [config.SCREENSHOTS_DIR]
+        brain_dir = self._active_brain_dir()
+        if brain_dir is not None and brain_dir.is_dir():
+            dirs_to_watch.append(brain_dir)
+        for d in dirs_to_watch:
+            if not d.exists():
+                continue
+            try:
+                for p in d.iterdir():
+                    if p.is_file() and not p.name.startswith("."):
+                        self._seen_artifacts[str(p)] = p.stat().st_mtime
+            except OSError:
+                continue
+
+    async def _scan_new_artifacts(self) -> None:
+        """Detect newly created/updated images or reports and push them live to clients."""
+        img_exts = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
+        rep_exts = {".md", ".html"}
+        brain_dir = self._active_brain_dir()
+
+        targets: list[tuple[Path, str]] = []
+        if brain_dir is not None and brain_dir.is_dir():
+            targets.append((brain_dir, "session"))
+        if config.SCREENSHOTS_DIR.is_dir():
+            targets.append((config.SCREENSHOTS_DIR, "screenshots"))
+
+        for folder, kind in targets:
+            try:
+                entries = list(folder.iterdir())
+            except OSError:
+                continue
+            for p in entries:
+                if not p.is_file() or p.name.startswith("."):
+                    continue
+                ext = p.suffix.lower()
+                if ext not in img_exts and ext not in rep_exts:
+                    continue
+                try:
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    continue
+                key = str(p)
+                prev = self._seen_artifacts.get(key)
+                if prev is not None and mtime <= prev + 0.2:
+                    continue
+                self._seen_artifacts[key] = mtime
+
+                if ext in img_exts:
+                    url = (
+                        f"/api/screenshots/{p.name}"
+                        if kind == "screenshots"
+                        else f"/api/session-media/{p.name}"
+                    )
+                    await self.on_event(
+                        {
+                            "event": "artifact_image",
+                            "data": {
+                                "filename": p.name,
+                                "url": f"{url}?t={int(mtime)}",
+                                "created_at": "",
+                            },
+                        }
+                    )
+                elif ext in rep_exts and kind == "session":
+                    title = p.stem.replace("_", " ").replace("-", " ").title()
+                    await self.on_event(
+                        {
+                            "event": "report_ready",
+                            "data": {
+                                "id": f"session:{p.name}",
+                                "title": title,
+                                "filename": p.name,
+                                "url": f"/api/session-artifacts/{p.name}",
+                                "download_url": f"/api/session-artifacts/{p.name}?download=1",
+                            },
+                        }
+                    )

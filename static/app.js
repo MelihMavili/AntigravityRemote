@@ -512,6 +512,78 @@
     }
   });
 
+  function appendInlineImage(item) {
+    const shouldScroll = isNearBottom();
+    emptyEl.classList.add("hidden");
+    const card = document.createElement("article");
+    card.className = "msg-media";
+
+    const meta = document.createElement("div");
+    meta.className = "msg-meta";
+    const role = document.createElement("span");
+    role.className = "msg-role";
+    role.textContent = "Visual Update";
+    const fname = document.createElement("span");
+    fname.textContent = item.filename || "";
+    meta.append(role, fname);
+
+    const link = document.createElement("a");
+    link.href = item.url;
+    link.target = "_blank";
+    link.rel = "noopener";
+    const img = document.createElement("img");
+    img.src = item.url;
+    img.alt = item.filename || "Visual update";
+    img.loading = "lazy";
+    link.appendChild(img);
+
+    card.append(meta, link);
+    feedEl.appendChild(card);
+    if (shouldScroll) scrollToBottom();
+    else jumpBtn.classList.remove("hidden");
+  }
+
+  function appendInlineReport(item) {
+    const shouldScroll = isNearBottom();
+    emptyEl.classList.add("hidden");
+    const card = document.createElement("article");
+    card.className = "msg-report";
+
+    const meta = document.createElement("div");
+    meta.className = "msg-meta";
+    const role = document.createElement("span");
+    role.className = "msg-role";
+    role.textContent = "Report Ready";
+    const fname = document.createElement("span");
+    fname.textContent = item.filename || "";
+    meta.append(role, fname);
+
+    const title = document.createElement("div");
+    title.className = "msg-report-title";
+    title.textContent = item.title || "Visual Report";
+
+    const row = document.createElement("div");
+    row.className = "btn-row";
+    const viewBtn = document.createElement("a");
+    viewBtn.className = "btn btn-primary";
+    viewBtn.href = item.url;
+    viewBtn.target = "_blank";
+    viewBtn.rel = "noopener";
+    viewBtn.textContent = "Open Report";
+
+    const dlBtn = document.createElement("a");
+    dlBtn.className = "btn btn-secondary";
+    dlBtn.href = item.download_url;
+    dlBtn.textContent = "Download";
+
+    row.append(viewBtn, dlBtn);
+    card.append(meta, title, row);
+    feedEl.appendChild(card);
+    showToast(`New report: ${item.title || item.filename}`, "ok");
+    if (shouldScroll) scrollToBottom();
+    else jumpBtn.classList.remove("hidden");
+  }
+
   // --- WebSocket Live Stream ---
   function connectWs() {
     setWsStatus("reconnecting");
@@ -550,6 +622,10 @@
         setCdpStatus(payload.cdp);
       } else if (payload.event === "actions") {
         renderActions(payload.actions || []);
+      } else if (payload.event === "artifact_image" && payload.data) {
+        appendInlineImage(payload.data);
+      } else if (payload.event === "report_ready" && payload.data) {
+        appendInlineReport(payload.data);
       }
     });
 

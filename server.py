@@ -93,7 +93,7 @@ async def security_headers_middleware(
         resp.headers["X-Frame-Options"] = "SAMEORIGIN"
         return resp
 
-    if request.path.startswith("/api/reports/"):
+    if request.path.startswith("/api/reports/") or request.path.startswith("/api/session-artifacts/"):
         resp.headers["X-Frame-Options"] = "SAMEORIGIN"
         resp.headers["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
@@ -384,7 +384,48 @@ def build_app() -> web.Application:
         return web.FileResponse(path, headers={"Content-Type": "image/png"})
 
     async def api_list_reports(_request: web.Request) -> web.Response:
-        return web.json_response({"ok": True, "reports": report_manager.list_reports()})
+        conv_id = state.watcher.active_conversation_id
+        return web.json_response(
+            {"ok": True, "reports": report_manager.list_reports(conversation_id=conv_id)}
+        )
+
+    async def api_get_session_media(request: web.Request) -> web.StreamResponse:
+        filename = request.match_info["filename"]
+        path = report_manager.get_session_media_path(
+            state.watcher.active_conversation_id, filename
+        )
+        if path is None:
+            return web.json_response({"ok": False, "error": "Not found"}, status=404)
+        ext = path.suffix.lower()
+        ctype = (
+            "image/svg+xml"
+            if ext == ".svg"
+            else ("image/jpeg" if ext in {".jpg", ".jpeg"} else ("image/webp" if ext == ".webp" else "image/png"))
+        )
+        return web.FileResponse(path, headers={"Content-Type": ctype})
+
+    async def api_get_session_artifact(request: web.Request) -> web.StreamResponse:
+        filename = request.match_info["filename"]
+        conv_id = state.watcher.active_conversation_id
+        path = report_manager.get_session_artifact_path(conv_id, filename)
+        if path is None:
+            return web.json_response({"ok": False, "error": "Artifact not found"}, status=404)
+        if path.suffix.lower() == ".html":
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+            if request.query.get("download") == "1":
+                headers["Content-Disposition"] = f'attachment; filename="{path.name}"'
+            return web.FileResponse(path, headers=headers)
+
+        # Render Markdown artifact cleanly as dark-mode HTML with embedded sibling images
+        md_text = path.read_text(encoding="utf-8", errors="replace")
+        title = path.stem.replace("_", " ").replace("-", " ").title()
+        html_out = report_manager.render_markdown_to_html_page(
+            md_text, title=title, conv_dir=path.parent
+        )
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+        if request.query.get("download") == "1":
+            headers["Content-Disposition"] = f'attachment; filename="{path.stem}.html"'
+        return web.Response(text=html_out, headers=headers)
 
     async def api_generate_report(request: web.Request) -> web.Response:
         title = ""
@@ -532,6 +573,8 @@ def build_app() -> web.Application:
     app.router.add_get("/api/reports", api_list_reports)
     app.router.add_post("/api/reports/generate", api_generate_report)
     app.router.add_get("/api/reports/{report_id}", api_get_report)
+    app.router.add_get("/api/session-media/{filename}", api_get_session_media)
+    app.router.add_get("/api/session-artifacts/{filename}", api_get_session_artifact)
     app.router.add_get("/api/preview/ports", api_preview_ports)
     app.router.add_route("*", "/preview/{port}", preview_proxy)
     app.router.add_route("*", "/preview/{port}/{tail:.*}", preview_proxy)
