@@ -4,45 +4,59 @@
 
 Windows 11 üzerindeki Antigravity IDE'yi yalnızca kendi özel Tailscale ağınız (`tailscale serve`) üzerinden telefonunuzdan izlemenizi ve kontrol etmenizi sağlayan hafif, güvenlik odaklı, kendi sunucunuzda çalışan (self-hosted) web paneli.
 
+## Özellikler
+
+- **Canlı Konuşma İzleme:** Antigravity IDE'nin yerel kayıt dosyalarını (`transcript_full.jsonl` / `transcript.jsonl`) izler; eski mesajları yeni bildirim olarak tekrarlamadan `USER_INPUT`, `PLANNER_RESPONSE`, `ERROR_MESSAGE` ve `IDLE / RUNNING / ERROR` durumlarını canlı aktarır.
+- **Yerel CDP ile Doğrudan Mesaj Gönderme:** Yalnızca `127.0.0.1:9222` üzerindeki Chrome DevTools Protocol üzerinden aktif Antigravity IDE sohbet kutusuna doğrudan istem gönderir.
+- **Mobil Öncelikli Karanlık PWA:** Harici CDN kullanmayan, Android'de **"Ana Ekrana Ekle"** destekli karanlık tema arayüzü.
+- **Otomatik Başlangıç Güvenlik Denetimi (`preflight.py`):** Başlamadan önce `pip-audit -r requirements.txt` ile CVE taraması yapar (açık varsa başlatmayı durdurur), katı `127.0.0.1` bağlantısını, CDP seçicilerini ve Tailscale durumunu doğrular.
+- **Tek Tıkla Windows Başlatıcıları:** Arka planda penceresiz çalışma (`pythonw.exe`) ve diğer Python süreçlerine dokunmadan temiz durdurma.
+
 ## Güvenlik Modeli
 
 - **Üçüncü parti mesajlaşma platformu yok:** Telegram, harici sunucu veya aracı servis kullanılmaz.
 - **Yalnızca yerel bağlantı (`127.0.0.1`):** Hem yerel web sunucusu (`127.0.0.1:8765`) hem de Antigravity IDE CDP portu (`127.0.0.1:9222`) kesinlikle sadece `127.0.0.1` adresine bağlanır (`0.0.0.0` asla kullanılmaz).
-- **Otomatik başlangıç CVE denetimi:** `preflight.py`, sunucu başlamadan önce `pip-audit -r requirements.txt` çalıştırır; bilinen bir güvenlik açığı varsa başlatmayı durdurur ve güncellenmesi gereken paketleri listeler.
 - **Yalnızca özel tailnet erişimi:** Uzak erişim sadece `tailscale serve --bg http://127.0.0.1:8765` üzerinden özel ağınıza açılır, genel internete asla açılmaz.
 
-## Hızlı Kurulum (Windows 11)
+## Gereksinimler
 
-1. **Sanal ortamı oluşturun ve sabitlenmiş bağımlılıkları kurun:**
+- Windows 11 ve **Python 3.11+** (`Add python.exe to PATH` işaretli olmalı)
+- Windows'ta kurulu **Antigravity IDE**
+- Hem bilgisayarınızda hem telefonunuzda **aynı hesapla** giriş yapılmış **Tailscale** (Tailscale Admin Console → DNS altından **MagicDNS** ve **HTTPS Certificates** açık olmalıdır)
+
+## Tek Tıkla Kurulum (Windows 11)
+
+1. **Projeyi indirin veya klonlayın:**
    ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-   .\.venv\Scripts\python.exe -m pip install pip-audit
+   git clone https://github.com/MelihMavili/AntigravityRemote.git
+   cd AntigravityRemote
    ```
+   *(Veya GitHub'da **Code → Download ZIP** diyerek istediğiniz bir klasöre çıkarın.)*
 
-2. **Anonim şablonlardan kendi yerel `.bat` başlatıcılarınızı oluşturun:**
-   - `Antigravity_Remote_Baslat.example.bat` dosyasını `Antigravity_Remote_Baslat.bat` olarak kopyalayın.
-   - `Antigravity_Remote_Durdur.example.bat` dosyasını `Antigravity_Remote_Durdur.bat` olarak kopyalayın.
-   - Her iki `.bat` dosyasında da `YOUR_PROJECT_DIR_HERE` kısmını proje klasörünüzün tam yoluyla değiştirin (ör. `C:\Users\Adiniz\Projects\AntigravityRemote`).
-   - İsterseniz tek tıkla erişim için iki `.bat` dosyasını Masaüstü'ne de kopyalayabilirsiniz.
+2. **Kurulum sihirbazını çalıştırın:**
+   **`install.bat`** dosyasına çift tıklayın. Sihirbaz otomatik olarak:
+   - İzole `.venv` ortamını oluşturup `requirements.txt` paketlerini ve `pip-audit`'i kurar
+   - Klasör yolunuzu otomatik algılayarak `Antigravity_Remote_Baslat.bat` ve `Antigravity_Remote_Durdur.bat` dosyalarını üretir
+   - İsterseniz bu başlatıcıları tek tıkla Masaüstü'nüze kopyalar
+   - Tailscale kuruluysa `tailscale serve --bg http://127.0.0.1:8765` yönlendirmesini açıp size özel `https://<cihaz>.<tailnet>.ts.net/` adresini gösterir
+   - `preflight.py` güvenlik kontrolünü çalıştırır
 
-3. **Tailscale kurulumu:**
-   - Windows bilgisayarınıza ve telefonunuza Tailscale kurup **aynı hesapla** oturum açın.
-   - Tailscale yönetim panelinde (Admin Console → DNS) **MagicDNS** ve **HTTPS Certificates** seçeneklerini açın.
-   - PowerShell'de şu komutları çalıştırın:
-     ```powershell
-     tailscale serve --bg http://127.0.0.1:8765
-     tailscale serve status
-     ```
+3. **Başlatın:**
+   - Açık bir Antigravity IDE penceresi varsa kapatın.
+   - Masaüstü'ndeki (veya proje klasöründeki) **`Antigravity_Remote_Baslat.bat`** dosyasına çift tıklayın.
 
-4. **Başlatın ve CDP seçicilerini doğrulayın:**
-   - Açık bir Antigravity IDE penceresi varsa kapatın ve `Antigravity_Remote_Baslat.bat` dosyasına çift tıklayın.
-   - Canlı IDE üzerinde DOM seçicilerini ve sağlık kontrollerini doğrulayın:
-     ```powershell
-     .\.venv\Scripts\python.exe inspect_cdp.py
-     .\.venv\Scripts\python.exe preflight.py
-     ```
+4. **Telefonunuzdan açın:**
+   - Telefonda Tailscale'in bağlı olduğundan emin olun.
+   - Chrome'dan size özel `https://<cihaz>.<tailnet>.ts.net/` adresini açın.
+   - Menüden **"Ana Ekrana Ekle"** diyerek uygulama gibi kullanın.
 
-5. **Telefonunuzdan açın:**
-   - Telefonda Tailscale bağlıyken `https://<cihaz-adiniz>.<tailnet-adiniz>.ts.net/` adresine girin.
-   - Android Chrome'da **"Ana Ekrana Ekle"** (Add to Home Screen) ile karanlık temalı PWA olarak kullanabilirsiniz.
+## IDE Güncellemesi Sonrası Seçici Yenileme
+
+Tüm DOM seçicileri `selectors.json` dosyasında tutulur. İleride bir Antigravity IDE güncellemesi arayüzü değiştirirse şu komutu çalıştırarak yeni seçicileri görebilirsiniz:
+```powershell
+.\.venv\Scripts\python.exe inspect_cdp.py
+```
+
+## Lisans
+
+MIT Lisansı — detaylar için [LICENSE](LICENSE).

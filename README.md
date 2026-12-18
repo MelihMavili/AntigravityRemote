@@ -4,45 +4,60 @@
 
 Lightweight, security-first, self-hosted remote monitoring and control web panel for Antigravity IDE on Windows 11, accessed exclusively over your private Tailscale network (`tailscale serve`).
 
+## Features
+
+- **Live Transcript Monitoring:** Watches Antigravity IDE transcripts (`transcript_full.jsonl` / `transcript.jsonl`) and streams `USER_INPUT`, `PLANNER_RESPONSE`, `ERROR_MESSAGE`, and `IDLE / RUNNING / ERROR` status transitions in real time without replaying old history as new notifications.
+- **Direct Prompt Injection via Local CDP:** Connects strictly to `127.0.0.1:9222` over Chrome DevTools Protocol to inject and submit prompts directly into your active Antigravity IDE chat.
+- **Mobile-First Dark PWA:** Clean, zero-CDN web interface with `manifest.json` so you can "Add to Home Screen" on Android.
+- **Automatic Startup Security Gate (`preflight.py`):** Runs `pip-audit -r requirements.txt` before launch (aborts if any CVE is found), verifies strict `127.0.0.1` binding, and checks CDP selectors & Tailscale status.
+- **One-Click Windows Launchers:** Background windowless startup (`pythonw.exe`) and safe process-targeted shutdown.
+
 ## Security Model
 
 - **Zero third-party messaging platforms** (no Telegram, no external relays).
-- **Strict localhost binding only:** both the web server (`127.0.0.1:8765`) and Antigravity IDE CDP (`127.0.0.1:9222`) bind strictly to `127.0.0.1`.
-- **Automatic startup CVE audit:** `preflight.py` runs `pip-audit -r requirements.txt` and aborts startup if any known vulnerability is detected.
-- **Private tailnet access only:** exposed via `tailscale serve --bg http://127.0.0.1:8765` (never public internet).
+- **Strict localhost binding only:** both the web server (`127.0.0.1:8765`) and Antigravity IDE CDP (`127.0.0.1:9222`) bind strictly to `127.0.0.1` (never `0.0.0.0`).
+- **Private tailnet access only:** exposed solely via `tailscale serve --bg http://127.0.0.1:8765` (never public internet).
 
-## Quick Setup (Windows 11)
+## Prerequisites
 
-1. **Create virtual environment and install pinned dependencies:**
+- Windows 11 with **Python 3.11+** installed (`Add python.exe to PATH` enabled)
+- **Antigravity IDE** installed on Windows
+- **Tailscale** installed on both your Windows PC and your phone, signed into the **same account**, with **MagicDNS** and **HTTPS Certificates** enabled in the Tailscale Admin Console
+
+## One-Click Installation (Windows 11)
+
+1. **Download or clone this repository:**
    ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-   .\.venv\Scripts\python.exe -m pip install pip-audit
+   git clone https://github.com/MelihMavili/AntigravityRemote.git
+   cd AntigravityRemote
    ```
+   *(Or click **Code → Download ZIP** on GitHub and extract it to a folder of your choice.)*
 
-2. **Create your local `.bat` launchers from the anonymized templates:**
-   - Copy `Antigravity_Remote_Baslat.example.bat` to `Antigravity_Remote_Baslat.bat`
-   - Copy `Antigravity_Remote_Durdur.example.bat` to `Antigravity_Remote_Durdur.bat`
-   - In both `.bat` files, replace `YOUR_PROJECT_DIR_HERE` with the full path to your `AntigravityRemote` folder (for example, `C:\Users\YourName\Projects\AntigravityRemote`).
-   - Optionally copy both `.bat` files to your Desktop for one-click access.
+2. **Run the installer:**
+   Double-click **`install.bat`**. It automatically:
+   - Creates an isolated `.venv` and installs the pinned packages from `requirements.txt` + `pip-audit`
+   - Generates your personalized `Antigravity_Remote_Baslat.bat` and `Antigravity_Remote_Durdur.bat` with your folder path
+   - Offers to copy both launchers to your Desktop
+   - Enables `tailscale serve --bg http://127.0.0.1:8765` and displays your private `https://<device>.<tailnet>.ts.net/` URL
+   - Runs `preflight.py` to verify security and health
 
-3. **Set up Tailscale:**
-   - Install Tailscale on Windows and your phone, signed into the same private tailnet.
-   - Enable **MagicDNS** and **HTTPS Certificates** in the Tailscale Admin Console.
-   - Run:
-     ```powershell
-     tailscale serve --bg http://127.0.0.1:8765
-     tailscale serve status
-     ```
+3. **Launch:**
+   - Close Antigravity IDE if it is already open (without the debug port).
+   - Double-click **`Antigravity_Remote_Baslat.bat`** (on your Desktop or in the project folder).
 
-4. **Launch & verify CDP selectors:**
-   - Close any existing Antigravity IDE window and double-click `Antigravity_Remote_Baslat.bat`.
-   - Verify DOM selectors against your live IDE:
-     ```powershell
-     .\.venv\Scripts\python.exe inspect_cdp.py
-     .\.venv\Scripts\python.exe preflight.py
-     ```
+4. **Open on your phone:**
+   - Make sure Tailscale is connected on your phone.
+   - Open your private `https://<device>.<tailnet>.ts.net/` URL in Chrome.
+   - Tap **Add to Home Screen** to install as a dark-mode PWA.
 
-5. **Open on your phone:**
-   - Visit `https://<your-device>.<your-tailnet>.ts.net/` while connected to Tailscale.
-   - Use **Add to Home Screen** in Chrome to install as a dark-mode PWA.
+## Updating Selectors After an IDE Update
+
+All DOM selectors live in `selectors.json`. If a future Antigravity IDE update changes the chat UI, run:
+```powershell
+.\.venv\Scripts\python.exe inspect_cdp.py
+```
+It will inspect your live IDE over `127.0.0.1:9222` and print the active input and submit button selectors.
+
+## License
+
+MIT License — see [LICENSE](LICENSE).
