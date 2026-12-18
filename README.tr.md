@@ -7,7 +7,9 @@ Windows 11 üzerindeki Antigravity IDE'yi yalnızca kendi özel Tailscale ağın
 ## Özellikler
 
 - **Canlı Konuşma İzleme:** Antigravity IDE'nin yerel kayıt dosyalarını (`transcript_full.jsonl` / `transcript.jsonl`) izler; eski mesajları yeni bildirim olarak tekrarlamadan `USER_INPUT`, `PLANNER_RESPONSE`, `ERROR_MESSAGE` ve `IDLE / RUNNING / ERROR` durumlarını canlı aktarır.
-- **Yerel CDP ile Doğrudan Mesaj Gönderme:** Yalnızca `127.0.0.1:9222` üzerindeki Chrome DevTools Protocol üzerinden aktif Antigravity IDE sohbet kutusuna doğrudan istem gönderir.
+- **Yerel CDP ile Mesaj Gönderme ve Uzaktan Onay Butonları:** Yalnızca `127.0.0.1:9222` üzerindeki Chrome DevTools Protocol üzerinden sohbet kutusuna istem gönderir ve IDE'de çıkan onay butonlarını (`Run`, `Allow`, `Accept`, `Reject`, `Cancel`) canlı olarak telefon ekranına taşır.
+- **Canlı IDE Ekran Görüntüsü ve Yerel Uygulama Önizleme (`Preview` sekmesi):** Sıfır ek bağımlılıkla (`Page.captureScreenshot`) anlık IDE/sohbet ekran görüntüsü alır, galeride saklar ve yerel geliştirme sunucularını (`127.0.0.1:<port>`) Tailscale üzerinden telefonunuzda canlı önizler.
+- **Görselli HTML Rapor Arşivi (`Reports` sekmesi):** Çekilen ekran görüntülerini, `git diff --stat` özetini ve son konuşma akışını tek dosyada toplayan indirilebilir karanlık tema HTML raporları üretir ve arşivler.
 - **Mobil Öncelikli Karanlık PWA:** Harici CDN kullanmayan, Android'de **"Ana Ekrana Ekle"** destekli karanlık tema arayüzü.
 - **Otomatik Başlangıç Güvenlik Denetimi (`preflight.py`):** Başlamadan önce `pip-audit -r requirements.txt` ile CVE taraması yapar (açık varsa başlatmayı durdurur), katı `127.0.0.1` bağlantısını, CDP seçicilerini ve Tailscale durumunu doğrular.
 - **Tek Tıkla Windows Başlatıcıları:** Arka planda penceresiz çalışma (`pythonw.exe`) ve diğer Python süreçlerine dokunmadan temiz durdurma.

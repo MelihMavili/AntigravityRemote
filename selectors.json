@@ -1,5 +1,5 @@
 {
-  "_comment": "Verified DOM selectors for Antigravity IDE chat injection (discovered via inspect_cdp.py).",
+  "_comment": "Verified DOM selectors for Antigravity IDE chat injection and approval controls (discovered via inspect_cdp.py).",
   "verified": true,
   "search_iframes": true,
   "target_url_patterns": [
@@ -24,5 +24,41 @@
     "button.agy-send-button",
     "button[aria-label*='Send' i]"
   ],
-  "submit_mode": "button_or_enter"
+  "submit_mode": "button_or_enter",
+  "approval_controls": {
+    "button_selectors": [
+      "button",
+      "[role='button']"
+    ],
+    "approve_keywords": [
+      "run",
+      "allow",
+      "always allow",
+      "accept",
+      "approve",
+      "proceed",
+      "continue",
+      "confirm",
+      "yes",
+      "retry"
+    ],
+    "reject_keywords": [
+      "reject",
+      "deny",
+      "cancel",
+      "decline",
+      "abort",
+      "no",
+      "dismiss"
+    ],
+    "ignore_labels": [
+      "send",
+      "send message",
+      "stop",
+      "new chat",
+      "close",
+      "copy",
+      "settings"
+    ]
+  }
 }

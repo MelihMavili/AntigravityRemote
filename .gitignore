@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 logs/
+reports/
 
 # Personal local launchers and notes (keep only *.example.bat in git)
 Antigravity_Remote_Baslat.bat

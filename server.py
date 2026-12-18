@@ -1,8 +1,9 @@
 """Local web server for Antigravity Remote.
 
 Listens strictly on 127.0.0.1:8765. Serves the mobile-first PWA UI,
-streams live transcript/status events over WebSocket, and forwards
-prompts to Antigravity IDE via CDP (127.0.0.1:9222).
+streams live transcript/status/approval events over WebSocket, forwards
+prompts and approval clicks to Antigravity IDE via CDP (127.0.0.1:9222),
+manages visual screenshots/reports, and proxies local dev web apps.
 """
 
 from __future__ import annotations
@@ -16,13 +17,30 @@ import sys
 from logging.handlers import RotatingFileHandler
 from typing import Any
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 import cdp_injector
 import config
+import report_manager
 from transcript_watcher import TranscriptWatcher
 
 logger = logging.getLogger("antigravity_remote.server")
+
+_COMMON_DEV_PORTS = (3000, 3001, 4173, 5000, 5173, 5174, 8000, 8080, 8888, 9000)
+_HOP_BY_HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "host",
+    "content-encoding",
+    "content-length",
+}
 
 
 def setup_logging() -> None:
@@ -68,22 +86,51 @@ async def security_headers_middleware(
 ) -> web.StreamResponse:
     resp = await handler(request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
-    resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Referrer-Policy"] = "no-referrer"
+
+    # Proxied local dev apps and inline reports need to render inside our own UI frames
+    if request.path.startswith("/preview/"):
+        resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+        return resp
+
+    if request.path.startswith("/api/reports/"):
+        resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+        )
+        return resp
+
+    resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
         "script-src 'self'; "
         "connect-src 'self' ws: wss:; "
-        "img-src 'self' data:"
+        "img-src 'self' data:; "
+        "frame-src 'self'"
     )
     if request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
     return resp
 
 
+async def _is_local_port_open(port: int, timeout: float = 0.25) -> bool:
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection("127.0.0.1", port), timeout=timeout
+        )
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
 class RemoteAppState:
-    """Shared state for connected WebSocket clients, watcher, and CDP health."""
+    """Shared state for connected WebSocket clients, watcher, CDP health, and pending actions."""
 
     def __init__(self) -> None:
         self.clients: set[web.WebSocketResponse] = set()
@@ -94,7 +141,9 @@ class RemoteAppState:
             "matched_submit_selector": None,
             "error": "Not checked yet",
         }
+        self.pending_actions: list[dict[str, Any]] = []
         self._cdp_task: asyncio.Task[None] | None = None
+        self._action_task: asyncio.Task[None] | None = None
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         if not self.clients:
@@ -129,6 +178,21 @@ class RemoteAppState:
             await self.broadcast({"event": "cdp_status", "cdp": new_public})
         return new_public
 
+    async def refresh_pending_actions(self) -> list[dict[str, Any]]:
+        if not self.cdp_health.get("reachable"):
+            new_actions: list[dict[str, Any]] = []
+        else:
+            try:
+                new_actions = await cdp_injector.get_pending_actions(timeout=2.5)
+            except Exception as exc:
+                logger.debug("Action scan error: %s", exc)
+                new_actions = []
+
+        if new_actions != self.pending_actions:
+            self.pending_actions = new_actions
+            await self.broadcast({"event": "actions", "actions": new_actions})
+        return self.pending_actions
+
     async def _cdp_poll_loop(self) -> None:
         while True:
             try:
@@ -139,20 +203,36 @@ class RemoteAppState:
                 logger.debug("CDP health poll error: %s", exc)
             await asyncio.sleep(config.CDP_STATUS_POLL_INTERVAL)
 
+    async def _action_poll_loop(self) -> None:
+        while True:
+            try:
+                await self.refresh_pending_actions()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Action poll error: %s", exc)
+            await asyncio.sleep(config.ACTION_POLL_INTERVAL)
+
     async def start(self) -> None:
+        report_manager.ensure_dirs()
         await self.watcher.start()
         self._cdp_task = asyncio.create_task(
             self._cdp_poll_loop(), name="cdp-health-poller"
         )
+        self._action_task = asyncio.create_task(
+            self._action_poll_loop(), name="cdp-action-poller"
+        )
 
     async def stop(self) -> None:
-        if self._cdp_task is not None:
-            self._cdp_task.cancel()
-            try:
-                await self._cdp_task
-            except asyncio.CancelledError:
-                pass
-            self._cdp_task = None
+        for task in (self._cdp_task, self._action_task):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._cdp_task = None
+        self._action_task = None
         await self.watcher.stop()
         for ws in list(self.clients):
             await ws.close()
@@ -199,12 +279,14 @@ def build_app() -> web.Application:
                 "agent_status": snap["status"],
                 "conversation_id": snap["conversation_id"],
                 "cdp": state.public_cdp_status(),
+                "pending_actions_count": len(state.pending_actions),
             }
         )
 
     async def api_history(_request: web.Request) -> web.Response:
         snap = state.watcher.snapshot()
         snap["cdp"] = state.public_cdp_status()
+        snap["actions"] = list(state.pending_actions)
         return web.json_response(snap)
 
     async def api_send(request: web.Request) -> web.Response:
@@ -237,6 +319,184 @@ def build_app() -> web.Application:
             await state.refresh_cdp_health()
             return web.json_response({"ok": False, "error": str(exc)}, status=502)
 
+    async def api_actions(_request: web.Request) -> web.Response:
+        actions = await state.refresh_pending_actions()
+        return web.json_response({"ok": True, "actions": actions})
+
+    async def api_click_action(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response(
+                {"ok": False, "error": "Invalid JSON request body"}, status=400
+            )
+        label = str(body.get("label") or "").strip()
+        index = int(body.get("index", 0))
+        if not label:
+            return web.json_response(
+                {"ok": False, "error": "Button label is required"}, status=400
+            )
+        try:
+            res = await cdp_injector.click_action_button(label=label, index=index)
+            logger.info("Clicked IDE action button: %r (index=%d)", label, index)
+            await asyncio.sleep(0.35)
+            await state.refresh_pending_actions()
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except ConnectionError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=503)
+        except Exception as exc:
+            await state.refresh_pending_actions()
+            return web.json_response({"ok": False, "error": str(exc)}, status=409)
+
+    async def api_capture_screenshot(request: web.Request) -> web.Response:
+        scope = "ide"
+        try:
+            body = await request.json()
+            if isinstance(body, dict) and body.get("scope") in {"ide", "chat"}:
+                scope = str(body["scope"])
+        except Exception:
+            pass
+        try:
+            png_bytes = await cdp_injector.capture_screenshot(scope=scope)
+            meta = report_manager.save_screenshot(png_bytes, scope=scope)
+            logger.info("Captured %s screenshot: %s", scope, meta["filename"])
+            return web.json_response({"ok": True, "screenshot": meta})
+        except ConnectionError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=503)
+        except Exception as exc:
+            logger.exception("Screenshot capture failed")
+            return web.json_response({"ok": False, "error": str(exc)}, status=502)
+
+    async def api_list_screenshots(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {"ok": True, "screenshots": report_manager.list_screenshots()}
+        )
+
+    async def api_get_screenshot(request: web.Request) -> web.StreamResponse:
+        filename = request.match_info["filename"]
+        path = report_manager.get_screenshot_path(filename)
+        if path is None:
+            return web.json_response({"ok": False, "error": "Not found"}, status=404)
+        return web.FileResponse(path, headers={"Content-Type": "image/png"})
+
+    async def api_list_reports(_request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, "reports": report_manager.list_reports()})
+
+    async def api_generate_report(request: web.Request) -> web.Response:
+        title = ""
+        capture_fresh = True
+        selected_shots: list[str] | None = None
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                title = str(body.get("title") or "").strip()
+                if "capture_fresh" in body:
+                    capture_fresh = bool(body["capture_fresh"])
+                if isinstance(body.get("screenshots"), list) and body["screenshots"]:
+                    selected_shots = [str(x) for x in body["screenshots"]]
+        except Exception:
+            pass
+
+        if capture_fresh and state.cdp_health.get("reachable"):
+            try:
+                png = await cdp_injector.capture_screenshot(scope="ide")
+                fresh_meta = report_manager.save_screenshot(png, scope="ide")
+                if selected_shots is not None:
+                    selected_shots = [fresh_meta["filename"], *selected_shots]
+            except Exception as exc:
+                logger.warning("Fresh screenshot skipped during report generation: %s", exc)
+
+        snap = state.watcher.snapshot()
+        meta = report_manager.generate_visual_report(
+            snap, title=title, screenshot_filenames=selected_shots
+        )
+        logger.info("Generated visual report: %s", meta["id"])
+        return web.json_response({"ok": True, "report": meta})
+
+    async def api_get_report(request: web.Request) -> web.StreamResponse:
+        report_id = request.match_info["report_id"]
+        path = report_manager.get_report_path(report_id)
+        if path is None:
+            return web.json_response({"ok": False, "error": "Report not found"}, status=404)
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+        if request.query.get("download") == "1":
+            headers["Content-Disposition"] = f'attachment; filename="{report_id}.html"'
+        return web.FileResponse(path, headers=headers)
+
+    async def api_preview_ports(_request: web.Request) -> web.Response:
+        checks = await asyncio.gather(
+            *(_is_local_port_open(p) for p in _COMMON_DEV_PORTS)
+        )
+        open_ports = [
+            {"port": port, "url": f"/preview/{port}/"}
+            for port, is_open in zip(_COMMON_DEV_PORTS, checks)
+            if is_open and port not in config.PREVIEW_BLOCKED_PORTS
+        ]
+        return web.json_response({"ok": True, "ports": open_ports})
+
+    async def preview_proxy(request: web.Request) -> web.StreamResponse:
+        """Reverse-proxy a local web dev server strictly on 127.0.0.1:{port}."""
+        try:
+            port = int(request.match_info["port"])
+        except ValueError:
+            return web.json_response({"ok": False, "error": "Invalid port"}, status=400)
+
+        if (
+            port < config.PREVIEW_MIN_PORT
+            or port > config.PREVIEW_MAX_PORT
+            or port in config.PREVIEW_BLOCKED_PORTS
+        ):
+            return web.json_response(
+                {"ok": False, "error": f"Port {port} is not allowed for preview"},
+                status=403,
+            )
+
+        tail = request.match_info.get("tail", "")
+        qs = f"?{request.query_string}" if request.query_string else ""
+        target_url = f"http://127.0.0.1:{port}/{tail}{qs}"
+
+        fwd_headers = {
+            k: v
+            for k, v in request.headers.items()
+            if k.lower() not in _HOP_BY_HOP_HEADERS
+        }
+        body = await request.read()
+        timeout = aiohttp.ClientTimeout(total=15.0)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.request(
+                    request.method,
+                    target_url,
+                    headers=fwd_headers,
+                    data=body if body else None,
+                    allow_redirects=False,
+                ) as upstream:
+                    resp_headers = {
+                        k: v
+                        for k, v in upstream.headers.items()
+                        if k.lower() not in _HOP_BY_HOP_HEADERS
+                    }
+                    # Rewrite root-relative redirects so they stay under /preview/{port}
+                    loc = resp_headers.get("Location") or resp_headers.get("location")
+                    if loc and loc.startswith("/"):
+                        resp_headers["Location"] = f"/preview/{port}{loc}"
+                    data = await upstream.read()
+                    return web.Response(
+                        status=upstream.status,
+                        body=data,
+                        headers=resp_headers,
+                    )
+        except Exception as exc:
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": f"Local app on 127.0.0.1:{port} is not reachable: {exc}",
+                },
+                status=502,
+            )
+
     async def ws_handler(request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=30.0)
         await ws.prepare(request)
@@ -245,6 +505,7 @@ def build_app() -> web.Application:
             init_payload = state.watcher.snapshot()
             init_payload["event"] = "init"
             init_payload["cdp"] = state.public_cdp_status()
+            init_payload["actions"] = list(state.pending_actions)
             await ws.send_str(json.dumps(init_payload, ensure_ascii=False))
 
             async for msg in ws:
@@ -261,6 +522,17 @@ def build_app() -> web.Application:
     app.router.add_get("/api/status", api_status)
     app.router.add_get("/api/history", api_history)
     app.router.add_post("/api/send", api_send)
+    app.router.add_get("/api/actions", api_actions)
+    app.router.add_post("/api/action", api_click_action)
+    app.router.add_post("/api/screenshot", api_capture_screenshot)
+    app.router.add_get("/api/screenshots", api_list_screenshots)
+    app.router.add_get("/api/screenshots/{filename}", api_get_screenshot)
+    app.router.add_get("/api/reports", api_list_reports)
+    app.router.add_post("/api/reports/generate", api_generate_report)
+    app.router.add_get("/api/reports/{report_id}", api_get_report)
+    app.router.add_get("/api/preview/ports", api_preview_ports)
+    app.router.add_route("*", "/preview/{port}", preview_proxy)
+    app.router.add_route("*", "/preview/{port}/{tail:.*}", preview_proxy)
     app.router.add_get("/ws", ws_handler)
     app.router.add_static("/static", config.STATIC_DIR, show_index=False)
     return app
@@ -271,7 +543,6 @@ def main() -> None:
     config.assert_localhost_only()
     app = build_app()
 
-    # Ensure clean Ctrl+C / SIGTERM shutdown on Windows
     if hasattr(signal, "SIGTERM"):
         try:
             signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

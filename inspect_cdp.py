@@ -128,6 +128,13 @@ async def inspect_live(mark_verified: bool = False) -> int:
                 json.dumps(data, indent=2) + "\n", encoding="utf-8"
             )
             print("[OK] Marked selectors.json as verified=true.")
+        actions = await cdp_injector.get_pending_actions(timeout=3.0)
+        if actions:
+            print(f"[INFO] Visible approval/action buttons ({len(actions)}):")
+            for a in actions:
+                print(f"  - [{a.get('kind')}] {a.get('label')!r} | context={a.get('context', '')[:80]!r}")
+        else:
+            print("[INFO] No pending approval buttons currently visible.")
     else:
         print(f"[WARN] {health.get('error')}")
 

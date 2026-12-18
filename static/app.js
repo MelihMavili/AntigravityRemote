@@ -14,7 +14,44 @@
   const inputEl = document.getElementById("prompt-input");
   const sendBtn = document.getElementById("send-btn");
 
+  // Tabs
+  const tabBtns = Array.from(document.querySelectorAll(".tab-btn"));
+  const tabActionDot = document.getElementById("tab-action-dot");
+  const views = {
+    chat: document.getElementById("view-chat"),
+    preview: document.getElementById("view-preview"),
+    reports: document.getElementById("view-reports"),
+  };
+
+  // Approval action bar
+  const actionBarEl = document.getElementById("action-bar");
+  const actionContextEl = document.getElementById("action-context");
+  const actionButtonsEl = document.getElementById("action-buttons");
+
+  // Preview & Screenshots
+  const btnShotIde = document.getElementById("btn-shot-ide");
+  const btnShotChat = document.getElementById("btn-shot-chat");
+  const latestShotWrap = document.getElementById("latest-shot-wrap");
+  const latestShotLink = document.getElementById("latest-shot-link");
+  const latestShotImg = document.getElementById("latest-shot-img");
+  const shotsGrid = document.getElementById("shots-grid");
+  const btnScanPorts = document.getElementById("btn-scan-ports");
+  const detectedPortsEl = document.getElementById("detected-ports");
+  const previewPortForm = document.getElementById("preview-port-form");
+  const previewPortInput = document.getElementById("preview-port-input");
+  const previewExternalLink = document.getElementById("preview-external-link");
+  const previewFrame = document.getElementById("preview-frame");
+
+  // Reports
+  const reportForm = document.getElementById("report-form");
+  const reportTitleInput = document.getElementById("report-title-input");
+  const reportFreshShot = document.getElementById("report-fresh-shot");
+  const btnGenerateReport = document.getElementById("btn-generate-report");
+  const btnRefreshReports = document.getElementById("btn-refresh-reports");
+  const reportsListEl = document.getElementById("reports-list");
+
   const renderedNodes = new Map();
+  let activeTab = "chat";
   let ws = null;
   let reconnectDelay = 1000;
   let toastTimer = null;
@@ -31,9 +68,30 @@
     }, 3500);
   }
 
+  function switchTab(tabName) {
+    activeTab = tabName;
+    for (const btn of tabBtns) {
+      const isActive = btn.dataset.tab === tabName;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+    }
+    for (const [key, el] of Object.entries(views)) {
+      el.classList.toggle("active", key === tabName);
+    }
+    if (tabName === "preview") {
+      loadScreenshots();
+      scanLocalPorts();
+    } else if (tabName === "reports") {
+      loadReports();
+    }
+  }
+
+  for (const btn of tabBtns) {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  }
+
   function isNearBottom() {
-    const threshold = 90;
-    return feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < threshold;
+    return feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 90;
   }
 
   function scrollToBottom() {
@@ -42,24 +100,17 @@
   }
 
   feedEl.addEventListener("scroll", () => {
-    if (isNearBottom()) {
-      jumpBtn.classList.add("hidden");
-    }
+    if (isNearBottom()) jumpBtn.classList.add("hidden");
   });
-
   jumpBtn.addEventListener("click", scrollToBottom);
 
   function setAgentStatus(status) {
     const normalized = String(status || "IDLE").toUpperCase();
     agentBadgeTextEl.textContent = normalized;
     agentBadgeEl.className = "badge";
-    if (normalized === "RUNNING") {
-      agentBadgeEl.classList.add("badge-running");
-    } else if (normalized === "ERROR") {
-      agentBadgeEl.classList.add("badge-error");
-    } else {
-      agentBadgeEl.classList.add("badge-idle");
-    }
+    if (normalized === "RUNNING") agentBadgeEl.classList.add("badge-running");
+    else if (normalized === "ERROR") agentBadgeEl.classList.add("badge-error");
+    else agentBadgeEl.classList.add("badge-idle");
   }
 
   function setCdpStatus(cdp) {
@@ -105,6 +156,52 @@
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
+  function renderActions(actions) {
+    const list = Array.isArray(actions) ? actions : [];
+    if (list.length === 0) {
+      actionBarEl.classList.add("hidden");
+      tabActionDot.classList.add("hidden");
+      actionButtonsEl.innerHTML = "";
+      actionContextEl.textContent = "";
+      return;
+    }
+
+    actionBarEl.classList.remove("hidden");
+    tabActionDot.classList.toggle("hidden", activeTab === "chat");
+
+    const ctx = list.find((a) => a.context)?.context || "Antigravity IDE is waiting for confirmation.";
+    actionContextEl.textContent = ctx;
+    actionButtonsEl.innerHTML = "";
+
+    for (const act of list) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn " + (act.kind === "approve" ? "btn-approve" : "btn-reject");
+      btn.textContent = act.label;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const resp = await fetch("/api/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ label: act.label, index: act.index }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            showToast(data.error || "Failed to click approval button", "error");
+          } else {
+            showToast(`Clicked: ${data.clicked || act.label}`, "ok");
+          }
+        } catch (err) {
+          showToast(`Network error: ${err.message}`, "error");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      actionButtonsEl.appendChild(btn);
+    }
+  }
+
   function messageKey(msg) {
     if (msg.step_index !== null && msg.step_index !== undefined) {
       return `${msg.conversation_id || ""}:${msg.step_index}:${msg.type}`;
@@ -130,14 +227,11 @@
 
     const meta = document.createElement("div");
     meta.className = "msg-meta";
-
     const roleSpan = document.createElement("span");
     roleSpan.className = "msg-role";
     roleSpan.textContent = roleLabel;
-
     const timeSpan = document.createElement("span");
     timeSpan.textContent = formatTime(msg.created_at);
-
     meta.append(roleSpan, timeSpan);
     article.appendChild(meta);
 
@@ -157,29 +251,22 @@
       }
       article.appendChild(toolsDiv);
     }
-
     return article;
   }
 
   function upsertMessage(msg, { forceScroll = false } = {}) {
     const shouldScroll = forceScroll || isNearBottom();
     emptyEl.classList.add("hidden");
-
     const key = messageKey(msg);
     const node = createMessageNode(msg);
     if (renderedNodes.has(key)) {
-      const prev = renderedNodes.get(key);
-      prev.replaceWith(node);
+      renderedNodes.get(key).replaceWith(node);
     } else {
       feedEl.appendChild(node);
     }
     renderedNodes.set(key, node);
-
-    if (shouldScroll) {
-      scrollToBottom();
-    } else {
-      jumpBtn.classList.remove("hidden");
-    }
+    if (shouldScroll) scrollToBottom();
+    else jumpBtn.classList.remove("hidden");
   }
 
   function resetFeed(messages) {
@@ -197,6 +284,203 @@
     scrollToBottom();
   }
 
+  // --- Screenshots & Local Preview ---
+  async function captureScreenshot(scope, triggerBtn) {
+    triggerBtn.disabled = true;
+    try {
+      const resp = await fetch("/api/screenshot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        showToast(data.error || "Screenshot failed", "error");
+        return;
+      }
+      const shot = data.screenshot;
+      latestShotImg.src = shot.url;
+      latestShotLink.href = shot.url;
+      latestShotWrap.classList.remove("hidden");
+      showToast("Screenshot captured", "ok");
+      loadScreenshots();
+    } catch (err) {
+      showToast(`Network error: ${err.message}`, "error");
+    } finally {
+      triggerBtn.disabled = false;
+    }
+  }
+
+  btnShotIde.addEventListener("click", () => captureScreenshot("ide", btnShotIde));
+  btnShotChat.addEventListener("click", () => captureScreenshot("chat", btnShotChat));
+
+  async function loadScreenshots() {
+    try {
+      const resp = await fetch("/api/screenshots");
+      const data = await resp.json();
+      const shots = data.screenshots || [];
+      shotsGrid.innerHTML = "";
+      if (shots.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "No screenshots captured yet.";
+        shotsGrid.appendChild(p);
+        return;
+      }
+      if (latestShotWrap.classList.contains("hidden")) {
+        latestShotImg.src = shots[0].url;
+        latestShotLink.href = shots[0].url;
+        latestShotWrap.classList.remove("hidden");
+      }
+      for (const s of shots) {
+        const a = document.createElement("a");
+        a.className = "shot-thumb";
+        a.href = s.url;
+        a.target = "_blank";
+        a.rel = "noopener";
+        const img = document.createElement("img");
+        img.src = s.url;
+        img.alt = s.filename;
+        img.loading = "lazy";
+        const cap = document.createElement("span");
+        cap.textContent = s.created_at.replace("T", " ");
+        a.append(img, cap);
+        shotsGrid.appendChild(a);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }
+
+  function openPreviewPort(port) {
+    const num = Number(port);
+    if (!Number.isInteger(num) || num < 1024 || num > 65535) {
+      showToast("Enter a valid port (1024-65535)", "error");
+      return;
+    }
+    const url = `/preview/${num}/`;
+    previewPortInput.value = String(num);
+    previewFrame.src = url;
+    previewFrame.classList.remove("hidden");
+    previewExternalLink.href = url;
+    previewExternalLink.classList.remove("hidden");
+  }
+
+  async function scanLocalPorts() {
+    try {
+      const resp = await fetch("/api/preview/ports");
+      const data = await resp.json();
+      const ports = data.ports || [];
+      detectedPortsEl.innerHTML = "";
+      if (ports.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "No common local dev servers detected right now. Enter a custom port below.";
+        detectedPortsEl.appendChild(p);
+        return;
+      }
+      for (const item of ports) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-secondary";
+        btn.textContent = `127.0.0.1:${item.port}`;
+        btn.addEventListener("click", () => openPreviewPort(item.port));
+        detectedPortsEl.appendChild(btn);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  btnScanPorts.addEventListener("click", scanLocalPorts);
+  previewPortForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    openPreviewPort(previewPortInput.value);
+  });
+
+  // --- Visual Reports ---
+  async function loadReports() {
+    try {
+      const resp = await fetch("/api/reports");
+      const data = await resp.json();
+      const reports = data.reports || [];
+      reportsListEl.innerHTML = "";
+      if (reports.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "No reports generated yet.";
+        reportsListEl.appendChild(p);
+        return;
+      }
+      for (const r of reports) {
+        const card = document.createElement("div");
+        card.className = "report-item";
+
+        const title = document.createElement("div");
+        title.className = "report-item-title";
+        title.textContent = r.title || r.id;
+
+        const meta = document.createElement("div");
+        meta.className = "report-item-meta";
+        meta.textContent = `${(r.created_at || "").replace("T", " ")} · Status: ${r.status || "IDLE"} · ${r.screenshot_count || 0} screenshot(s)`;
+
+        const actions = document.createElement("div");
+        actions.className = "btn-row";
+
+        const viewLink = document.createElement("a");
+        viewLink.className = "btn btn-primary";
+        viewLink.href = r.url;
+        viewLink.target = "_blank";
+        viewLink.rel = "noopener";
+        viewLink.textContent = "View Report";
+
+        const dlLink = document.createElement("a");
+        dlLink.className = "btn btn-secondary";
+        dlLink.href = r.download_url;
+        dlLink.textContent = "Download .html";
+
+        actions.append(viewLink, dlLink);
+        card.append(title, meta, actions);
+        reportsListEl.appendChild(card);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  btnRefreshReports.addEventListener("click", loadReports);
+
+  reportForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    btnGenerateReport.disabled = true;
+    btnGenerateReport.textContent = "Generating...";
+    try {
+      const resp = await fetch("/api/reports/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: reportTitleInput.value.trim(),
+          capture_fresh: reportFreshShot.checked,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        showToast(data.error || "Failed to generate report", "error");
+        return;
+      }
+      reportTitleInput.value = "";
+      showToast("Visual report generated", "ok");
+      loadReports();
+      loadScreenshots();
+    } catch (err) {
+      showToast(`Network error: ${err.message}`, "error");
+    } finally {
+      btnGenerateReport.disabled = false;
+      btnGenerateReport.textContent = "Generate Visual Report";
+    }
+  });
+
+  // --- WebSocket Live Stream ---
   function connectWs() {
     setWsStatus("reconnecting");
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -220,6 +504,7 @@
         setConversationId(payload.conversation_id);
         setAgentStatus(payload.status);
         setCdpStatus(payload.cdp);
+        renderActions(payload.actions || []);
         resetFeed(payload.messages || []);
       } else if (payload.event === "conversation_switched") {
         setConversationId(payload.conversation_id);
@@ -231,6 +516,8 @@
         setAgentStatus(payload.status);
       } else if (payload.event === "cdp_status") {
         setCdpStatus(payload.cdp);
+      } else if (payload.event === "actions") {
+        renderActions(payload.actions || []);
       }
     });
 
@@ -251,8 +538,6 @@
   }
 
   inputEl.addEventListener("input", autoResize);
-
-  // Desktop Ctrl+Enter submits; mobile uses the Send button naturally
   inputEl.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
       ev.preventDefault();

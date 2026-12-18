@@ -23,6 +23,8 @@ REQUIREMENTS_PATH: Path = PROJECT_DIR / "requirements.txt"
 LOG_DIR: Path = PROJECT_DIR / "logs"
 LOG_FILE: Path = LOG_DIR / "app.log"
 PID_FILE: Path = LOG_DIR / "server.pid"
+REPORTS_DIR: Path = PROJECT_DIR / "reports"
+SCREENSHOTS_DIR: Path = REPORTS_DIR / "screenshots"
 
 # Antigravity transcript roots
 BRAIN_DIRS: list[Path] = [
@@ -44,7 +46,13 @@ ANTIGRAVITY_EXE: Path = (
 RECENT_HISTORY_LIMIT: int = 40
 WATCHER_POLL_INTERVAL: float = 0.75
 CDP_STATUS_POLL_INTERVAL: float = 5.0
+ACTION_POLL_INTERVAL: float = 1.5
 MAX_PROMPT_LENGTH: int = 16000
+
+# Local web app preview proxy (Layer C): strictly 127.0.0.1 only, never self or CDP port
+PREVIEW_MIN_PORT: int = 1024
+PREVIEW_MAX_PORT: int = 65535
+PREVIEW_BLOCKED_PORTS: set[int] = {SERVER_PORT, CDP_PORT}
 
 
 def assert_localhost_only() -> None:

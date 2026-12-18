@@ -514,3 +514,313 @@ async def _dispatch_enter(cdp: CDPClient) -> None:
                 "nativeVirtualKeyCode": 13,
             },
         )
+
+
+def _build_scan_actions_js(selectors: dict[str, Any]) -> str:
+    """JS snippet that scans the active chat view for pending approval buttons."""
+    controls = selectors.get("approval_controls") or {}
+    cfg_json = json.dumps(
+        {
+            "searchIframes": bool(selectors.get("search_iframes", True)),
+            "buttonSelectors": controls.get("button_selectors") or ["button", "[role='button']"],
+            "approveKeywords": [str(k).lower() for k in controls.get("approve_keywords") or []],
+            "rejectKeywords": [str(k).lower() for k in controls.get("reject_keywords") or []],
+            "ignoreLabels": [str(k).lower() for k in controls.get("ignore_labels") or []],
+            "submitSelectors": selectors.get("submit_button") or [],
+        }
+    )
+    return f"""
+(() => {{
+  const cfg = {cfg_json};
+  function collectDocs(rootDoc) {{
+    const docs = [rootDoc];
+    if (!cfg.searchIframes) return docs;
+    const queue = [rootDoc];
+    while (queue.length > 0) {{
+      const d = queue.shift();
+      let frames = [];
+      try {{ frames = Array.from(d.querySelectorAll('iframe')); }} catch (e) {{}}
+      for (const f of frames) {{
+        try {{
+          if (f.contentDocument && !docs.includes(f.contentDocument)) {{
+            docs.push(f.contentDocument);
+            queue.push(f.contentDocument);
+          }}
+        }} catch (e) {{}}
+      }}
+    }}
+    return docs;
+  }}
+
+  function isVisible(el) {{
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const style = el.ownerDocument.defaultView.getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity || '1') > 0;
+  }}
+
+  function matchesKeyword(labelLower, keywords) {{
+    for (const kw of keywords) {{
+      if (labelLower === kw || labelLower.startsWith(kw + ' ') || labelLower.startsWith(kw + '(')) {{
+        return true;
+      }}
+    }}
+    return false;
+  }}
+
+  function isSubmitButton(el) {{
+    for (const sel of cfg.submitSelectors) {{
+      try {{ if (el.matches(sel)) return true; }} catch (e) {{}}
+    }}
+    return false;
+  }}
+
+  const results = [];
+  const seen = new Set();
+  const selQuery = cfg.buttonSelectors.join(', ');
+
+  for (const d of collectDocs(document)) {{
+    let els = [];
+    try {{ els = Array.from(d.querySelectorAll(selQuery)); }} catch (e) {{}}
+    for (const el of els) {{
+      if (!isVisible(el)) continue;
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      if (isSubmitButton(el)) continue;
+
+      const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+      const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+      const label = rawText || aria;
+      if (!label || label.length > 60) continue;
+
+      const lower = label.toLowerCase();
+      if (cfg.ignoreLabels.includes(lower)) continue;
+
+      let kind = null;
+      if (matchesKeyword(lower, cfg.approveKeywords)) kind = 'approve';
+      else if (matchesKeyword(lower, cfg.rejectKeywords)) kind = 'reject';
+      if (!kind) continue;
+
+      // Gather short surrounding context from closest card/dialog container
+      let container = el.parentElement;
+      for (let depth = 0; depth < 4 && container && container.parentElement; depth++) {{
+        const cText = (container.innerText || '').trim();
+        if (cText.length > label.length + 12 && cText.length < 900) break;
+        container = container.parentElement;
+      }}
+      const context = container
+        ? (container.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 260)
+        : '';
+
+      const dedupKey = lower + '::' + results.length;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+
+      results.push({{
+        index: results.length,
+        label,
+        kind,
+        context,
+        testId: el.getAttribute('data-testid') || null
+      }});
+    }}
+  }}
+  return results;
+}})()
+"""
+
+
+def _build_click_action_js(
+    selectors: dict[str, Any], target_label: str, target_index: int
+) -> str:
+    controls = selectors.get("approval_controls") or {}
+    cfg_json = json.dumps(
+        {
+            "searchIframes": bool(selectors.get("search_iframes", True)),
+            "buttonSelectors": controls.get("button_selectors") or ["button", "[role='button']"],
+            "approveKeywords": [str(k).lower() for k in controls.get("approve_keywords") or []],
+            "rejectKeywords": [str(k).lower() for k in controls.get("reject_keywords") or []],
+            "ignoreLabels": [str(k).lower() for k in controls.get("ignore_labels") or []],
+            "submitSelectors": selectors.get("submit_button") or [],
+            "targetLabel": target_label.strip().lower(),
+            "targetIndex": target_index,
+        }
+    )
+    return f"""
+(() => {{
+  const cfg = {cfg_json};
+  function collectDocs(rootDoc) {{
+    const docs = [rootDoc];
+    if (!cfg.searchIframes) return docs;
+    const queue = [rootDoc];
+    while (queue.length > 0) {{
+      const d = queue.shift();
+      let frames = [];
+      try {{ frames = Array.from(d.querySelectorAll('iframe')); }} catch (e) {{}}
+      for (const f of frames) {{
+        try {{
+          if (f.contentDocument && !docs.includes(f.contentDocument)) {{
+            docs.push(f.contentDocument);
+            queue.push(f.contentDocument);
+          }}
+        }} catch (e) {{}}
+      }}
+    }}
+    return docs;
+  }}
+  function isVisible(el) {{
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const style = el.ownerDocument.defaultView.getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity || '1') > 0;
+  }}
+  function matchesKeyword(labelLower, keywords) {{
+    for (const kw of keywords) {{
+      if (labelLower === kw || labelLower.startsWith(kw + ' ') || labelLower.startsWith(kw + '(')) {{
+        return true;
+      }}
+    }}
+    return false;
+  }}
+  function isSubmitButton(el) {{
+    for (const sel of cfg.submitSelectors) {{
+      try {{ if (el.matches(sel)) return true; }} catch (e) {{}}
+    }}
+    return false;
+  }}
+
+  const selQuery = cfg.buttonSelectors.join(', ');
+  let matchedList = [];
+  for (const d of collectDocs(document)) {{
+    let els = [];
+    try {{ els = Array.from(d.querySelectorAll(selQuery)); }} catch (e) {{}}
+    for (const el of els) {{
+      if (!isVisible(el)) continue;
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      if (isSubmitButton(el)) continue;
+      const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+      const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+      const label = rawText || aria;
+      if (!label || label.length > 60) continue;
+      const lower = label.toLowerCase();
+      if (cfg.ignoreLabels.includes(lower)) continue;
+      if (!matchesKeyword(lower, cfg.approveKeywords) && !matchesKeyword(lower, cfg.rejectKeywords)) continue;
+      matchedList.push({{ el, label, lower }});
+    }}
+  }}
+
+  // Prefer exact index+label match, then fallback to first label match
+  let chosen = null;
+  if (
+    cfg.targetIndex >= 0 &&
+    cfg.targetIndex < matchedList.length &&
+    matchedList[cfg.targetIndex].lower === cfg.targetLabel
+  ) {{
+    chosen = matchedList[cfg.targetIndex];
+  }} else {{
+    chosen = matchedList.find(item => item.lower === cfg.targetLabel) || null;
+  }}
+
+  if (!chosen) {{
+    return {{ ok: false, error: 'Action button is no longer visible' }};
+  }}
+  chosen.el.scrollIntoView({{ block: 'center' }});
+  chosen.el.click();
+  return {{ ok: true, clicked: chosen.label }};
+}})()
+"""
+
+
+async def get_pending_actions(timeout: float = 3.0) -> list[dict[str, Any]]:
+    """Return currently visible approval/reject action buttons in the active chat target."""
+    config.assert_localhost_only()
+    health = await check_cdp_health(timeout=timeout)
+    matched_target = health.get("matched_target")
+    if not health.get("reachable") or not matched_target:
+        return []
+
+    ws_url = str(matched_target["ws_url"])
+    _assert_local_ws_url(ws_url)
+    selectors = load_selectors()
+    scan_js = _build_scan_actions_js(selectors)
+
+    client_timeout = aiohttp.ClientTimeout(total=timeout + 2.0)
+    async with aiohttp.ClientSession(timeout=client_timeout) as session:
+        async with session.ws_connect(ws_url) as ws:
+            cdp = CDPClient(ws)
+            res = await cdp.evaluate(scan_js, timeout=timeout)
+            return res if isinstance(res, list) else []
+
+
+async def click_action_button(label: str, index: int = 0) -> dict[str, Any]:
+    """Click a visible approval/reject button in the active Antigravity chat target."""
+    config.assert_localhost_only()
+    if not label.strip():
+        raise ValueError("Button label cannot be empty")
+
+    health = await check_cdp_health(timeout=4.0)
+    matched_target = health.get("matched_target")
+    if not health.get("reachable") or not matched_target:
+        raise ConnectionError(health.get("error") or "CDP endpoint unreachable")
+
+    ws_url = str(matched_target["ws_url"])
+    _assert_local_ws_url(ws_url)
+    selectors = load_selectors()
+    click_js = _build_click_action_js(selectors, label, index)
+
+    client_timeout = aiohttp.ClientTimeout(total=10.0)
+    async with aiohttp.ClientSession(timeout=client_timeout) as session:
+        async with session.ws_connect(ws_url) as ws:
+            cdp = CDPClient(ws)
+            res = await cdp.evaluate(click_js, timeout=5.0)
+            if not isinstance(res, dict) or not res.get("ok"):
+                raise RuntimeError(
+                    (res or {}).get("error", "Failed to click action button")
+                )
+            return res
+
+
+async def capture_screenshot(scope: str = "ide", timeout: float = 8.0) -> bytes:
+    """Capture a PNG screenshot from the live Antigravity IDE over CDP.
+
+    scope='ide' captures the main workbench window; scope='chat' captures the chat iframe.
+    """
+    config.assert_localhost_only()
+    targets = await list_cdp_targets(timeout=3.0)
+    if not targets:
+        raise ConnectionError(
+            f"CDP endpoint http://{config.CDP_HOST}:{config.CDP_PORT} is not reachable"
+        )
+
+    chosen: dict[str, Any] | None = None
+    if scope == "chat":
+        health = await check_cdp_health(timeout=3.0)
+        chosen = health.get("matched_target")
+    if chosen is None:
+        # Prefer the main top-level Electron page (workbench)
+        for t in targets:
+            if t.get("type") == "page" and "devtools://" not in str(t.get("url") or ""):
+                chosen = t
+                break
+    if chosen is None:
+        chosen = targets[0]
+
+    ws_url = str(chosen.get("webSocketDebuggerUrl") or chosen.get("ws_url") or "")
+    _assert_local_ws_url(ws_url)
+
+    import base64
+
+    client_timeout = aiohttp.ClientTimeout(total=timeout + 3.0)
+    async with aiohttp.ClientSession(timeout=client_timeout) as session:
+        async with session.ws_connect(ws_url) as ws:
+            cdp = CDPClient(ws)
+            res = await cdp.send(
+                "Page.captureScreenshot",
+                {"format": "png", "fromSurface": True},
+                timeout=timeout,
+            )
+            data_b64 = res.get("data")
+            if not data_b64:
+                raise RuntimeError("CDP Page.captureScreenshot returned no image data")
+            return base64.b64decode(data_b64)
