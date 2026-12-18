@@ -1,5 +1,7 @@
 # Antigravity Remote
 
+> **Language:** English | [Türkçe](README.tr.md)
+
 Lightweight, security-first, self-hosted remote monitoring and control web panel for Antigravity IDE on Windows 11, accessed exclusively over your private Tailscale network (`tailscale serve`).
 
 ## Security Model
