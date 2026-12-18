@@ -516,12 +516,17 @@ async def _dispatch_enter(cdp: CDPClient) -> None:
         )
 
 
-def _build_scan_actions_js(selectors: dict[str, Any]) -> str:
-    """JS snippet that scans the active chat view for pending approval buttons."""
+def _build_scan_actions_js(
+    selectors: dict[str, Any], *, dialogs_only: bool = False
+) -> str:
+    """JS snippet that scans for pending approval/reject buttons (including Shadow DOM)."""
     controls = selectors.get("approval_controls") or {}
     cfg_json = json.dumps(
         {
             "searchIframes": bool(selectors.get("search_iframes", True)),
+            "dialogsOnly": dialogs_only,
+            "dialogSelectors": controls.get("workbench_dialog_selectors")
+            or ["[role='dialog']", "[role='alertdialog']", ".monaco-dialog-box"],
             "buttonSelectors": controls.get("button_selectors") or ["button", "[role='button']"],
             "approveKeywords": [str(k).lower() for k in controls.get("approve_keywords") or []],
             "rejectKeywords": [str(k).lower() for k in controls.get("reject_keywords") or []],
@@ -532,37 +537,61 @@ def _build_scan_actions_js(selectors: dict[str, Any]) -> str:
     return f"""
 (() => {{
   const cfg = {cfg_json};
-  function collectDocs(rootDoc) {{
-    const docs = [rootDoc];
-    if (!cfg.searchIframes) return docs;
+  function collectRoots(rootDoc) {{
+    const roots = [rootDoc];
     const queue = [rootDoc];
     while (queue.length > 0) {{
-      const d = queue.shift();
-      let frames = [];
-      try {{ frames = Array.from(d.querySelectorAll('iframe')); }} catch (e) {{}}
-      for (const f of frames) {{
-        try {{
-          if (f.contentDocument && !docs.includes(f.contentDocument)) {{
-            docs.push(f.contentDocument);
-            queue.push(f.contentDocument);
+      const node = queue.shift();
+      if (cfg.searchIframes && node.querySelectorAll) {{
+        let frames = [];
+        try {{ frames = Array.from(node.querySelectorAll('iframe')); }} catch (e) {{}}
+        for (const f of frames) {{
+          try {{
+            if (f.contentDocument && !roots.includes(f.contentDocument)) {{
+              roots.push(f.contentDocument);
+              queue.push(f.contentDocument);
+            }}
+          }} catch (e) {{}}
+        }}
+      }}
+      if (node.querySelectorAll) {{
+        let all = [];
+        try {{ all = Array.from(node.querySelectorAll('*')); }} catch (e) {{}}
+        for (const el of all) {{
+          if (el.shadowRoot && !roots.includes(el.shadowRoot)) {{
+            roots.push(el.shadowRoot);
+            queue.push(el.shadowRoot);
           }}
-        }} catch (e) {{}}
+        }}
       }}
     }}
-    return docs;
+    return roots;
   }}
 
   function isVisible(el) {{
     if (!el) return false;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
-    const style = el.ownerDocument.defaultView.getComputedStyle(el);
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const style = win.getComputedStyle(el);
     return style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity || '1') > 0;
   }}
 
-  function matchesKeyword(labelLower, keywords) {{
+  function normalizeLabel(raw) {{
+    return raw
+      .replace(/[\\u21b5\\u23ce\\u2318\\u2325\\u21e7\\u2303]/g, ' ')
+      .replace(/\\b(alt|ctrl|cmd|shift|enter|return|esc)\\b(\\s*\\+\\s*(alt|ctrl|cmd|shift|enter|return|esc))*/gi, ' ')
+      .replace(/\\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }}
+
+  function matchesKeyword(norm, keywords) {{
     for (const kw of keywords) {{
-      if (labelLower === kw || labelLower.startsWith(kw + ' ') || labelLower.startsWith(kw + '(')) {{
+      if (norm === kw || norm.startsWith(kw + ' ') || norm.startsWith(kw + '(')) {{
+        return true;
+      }}
+      if (kw.includes(' ') && norm.includes(kw)) {{
         return true;
       }}
     }}
@@ -577,52 +606,53 @@ def _build_scan_actions_js(selectors: dict[str, Any]) -> str:
   }}
 
   const results = [];
-  const seen = new Set();
   const selQuery = cfg.buttonSelectors.join(', ');
+  const dialogQuery = cfg.dialogSelectors.join(', ');
 
-  for (const d of collectDocs(document)) {{
-    let els = [];
-    try {{ els = Array.from(d.querySelectorAll(selQuery)); }} catch (e) {{}}
-    for (const el of els) {{
-      if (!isVisible(el)) continue;
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-      if (isSubmitButton(el)) continue;
+  for (const root of collectRoots(document)) {{
+    let scopes = [root];
+    if (cfg.dialogsOnly) {{
+      try {{ scopes = Array.from(root.querySelectorAll(dialogQuery)); }} catch (e) {{ scopes = []; }}
+    }}
+    for (const scope of scopes) {{
+      let els = [];
+      try {{ els = Array.from(scope.querySelectorAll(selQuery)); }} catch (e) {{}}
+      for (const el of els) {{
+        if (!isVisible(el)) continue;
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+        if (isSubmitButton(el)) continue;
 
-      const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-      const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
-      const label = rawText || aria;
-      if (!label || label.length > 60) continue;
+        const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+        const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+        const label = rawText || aria;
+        if (!label || label.length > 70) continue;
 
-      const lower = label.toLowerCase();
-      if (cfg.ignoreLabels.includes(lower)) continue;
+        const norm = normalizeLabel(label);
+        if (!norm || cfg.ignoreLabels.includes(norm) || cfg.ignoreLabels.includes(label.toLowerCase())) continue;
 
-      let kind = null;
-      if (matchesKeyword(lower, cfg.approveKeywords)) kind = 'approve';
-      else if (matchesKeyword(lower, cfg.rejectKeywords)) kind = 'reject';
-      if (!kind) continue;
+        let kind = null;
+        if (matchesKeyword(norm, cfg.approveKeywords)) kind = 'approve';
+        else if (matchesKeyword(norm, cfg.rejectKeywords)) kind = 'reject';
+        if (!kind) continue;
 
-      // Gather short surrounding context from closest card/dialog container
-      let container = el.parentElement;
-      for (let depth = 0; depth < 4 && container && container.parentElement; depth++) {{
-        const cText = (container.innerText || '').trim();
-        if (cText.length > label.length + 12 && cText.length < 900) break;
-        container = container.parentElement;
+        let container = el.parentElement;
+        for (let depth = 0; depth < 5 && container && container.parentElement; depth++) {{
+          const cText = (container.innerText || '').trim();
+          if (cText.length > label.length + 12 && cText.length < 1000) break;
+          container = container.parentElement;
+        }}
+        const context = container
+          ? (container.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 280)
+          : '';
+
+        results.push({{
+          index: results.length,
+          label,
+          kind,
+          context,
+          testId: el.getAttribute('data-testid') || null
+        }});
       }}
-      const context = container
-        ? (container.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 260)
-        : '';
-
-      const dedupKey = lower + '::' + results.length;
-      if (seen.has(dedupKey)) continue;
-      seen.add(dedupKey);
-
-      results.push({{
-        index: results.length,
-        label,
-        kind,
-        context,
-        testId: el.getAttribute('data-testid') || null
-      }});
     }}
   }}
   return results;
@@ -631,12 +661,19 @@ def _build_scan_actions_js(selectors: dict[str, Any]) -> str:
 
 
 def _build_click_action_js(
-    selectors: dict[str, Any], target_label: str, target_index: int
+    selectors: dict[str, Any],
+    target_label: str,
+    target_index: int,
+    *,
+    dialogs_only: bool = False,
 ) -> str:
     controls = selectors.get("approval_controls") or {}
     cfg_json = json.dumps(
         {
             "searchIframes": bool(selectors.get("search_iframes", True)),
+            "dialogsOnly": dialogs_only,
+            "dialogSelectors": controls.get("workbench_dialog_selectors")
+            or ["[role='dialog']", "[role='alertdialog']", ".monaco-dialog-box"],
             "buttonSelectors": controls.get("button_selectors") or ["button", "[role='button']"],
             "approveKeywords": [str(k).lower() for k in controls.get("approve_keywords") or []],
             "rejectKeywords": [str(k).lower() for k in controls.get("reject_keywords") or []],
@@ -649,37 +686,56 @@ def _build_click_action_js(
     return f"""
 (() => {{
   const cfg = {cfg_json};
-  function collectDocs(rootDoc) {{
-    const docs = [rootDoc];
-    if (!cfg.searchIframes) return docs;
+  function collectRoots(rootDoc) {{
+    const roots = [rootDoc];
     const queue = [rootDoc];
     while (queue.length > 0) {{
-      const d = queue.shift();
-      let frames = [];
-      try {{ frames = Array.from(d.querySelectorAll('iframe')); }} catch (e) {{}}
-      for (const f of frames) {{
-        try {{
-          if (f.contentDocument && !docs.includes(f.contentDocument)) {{
-            docs.push(f.contentDocument);
-            queue.push(f.contentDocument);
+      const node = queue.shift();
+      if (cfg.searchIframes && node.querySelectorAll) {{
+        let frames = [];
+        try {{ frames = Array.from(node.querySelectorAll('iframe')); }} catch (e) {{}}
+        for (const f of frames) {{
+          try {{
+            if (f.contentDocument && !roots.includes(f.contentDocument)) {{
+              roots.push(f.contentDocument);
+              queue.push(f.contentDocument);
+            }}
+          }} catch (e) {{}}
+        }}
+      }}
+      if (node.querySelectorAll) {{
+        let all = [];
+        try {{ all = Array.from(node.querySelectorAll('*')); }} catch (e) {{}}
+        for (const el of all) {{
+          if (el.shadowRoot && !roots.includes(el.shadowRoot)) {{
+            roots.push(el.shadowRoot);
+            queue.push(el.shadowRoot);
           }}
-        }} catch (e) {{}}
+        }}
       }}
     }}
-    return docs;
+    return roots;
   }}
   function isVisible(el) {{
     if (!el) return false;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
-    const style = el.ownerDocument.defaultView.getComputedStyle(el);
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const style = win.getComputedStyle(el);
     return style.visibility !== 'hidden' && style.display !== 'none' && parseFloat(style.opacity || '1') > 0;
   }}
-  function matchesKeyword(labelLower, keywords) {{
+  function normalizeLabel(raw) {{
+    return raw
+      .replace(/[\\u21b5\\u23ce\\u2318\\u2325\\u21e7\\u2303]/g, ' ')
+      .replace(/\\b(alt|ctrl|cmd|shift|enter|return|esc)\\b(\\s*\\+\\s*(alt|ctrl|cmd|shift|enter|return|esc))*/gi, ' ')
+      .replace(/\\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }}
+  function matchesKeyword(norm, keywords) {{
     for (const kw of keywords) {{
-      if (labelLower === kw || labelLower.startsWith(kw + ' ') || labelLower.startsWith(kw + '(')) {{
-        return true;
-      }}
+      if (norm === kw || norm.startsWith(kw + ' ') || norm.startsWith(kw + '(')) return true;
+      if (kw.includes(' ') && norm.includes(kw)) return true;
     }}
     return false;
   }}
@@ -691,26 +747,33 @@ def _build_click_action_js(
   }}
 
   const selQuery = cfg.buttonSelectors.join(', ');
-  let matchedList = [];
-  for (const d of collectDocs(document)) {{
-    let els = [];
-    try {{ els = Array.from(d.querySelectorAll(selQuery)); }} catch (e) {{}}
-    for (const el of els) {{
-      if (!isVisible(el)) continue;
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-      if (isSubmitButton(el)) continue;
-      const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-      const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
-      const label = rawText || aria;
-      if (!label || label.length > 60) continue;
-      const lower = label.toLowerCase();
-      if (cfg.ignoreLabels.includes(lower)) continue;
-      if (!matchesKeyword(lower, cfg.approveKeywords) && !matchesKeyword(lower, cfg.rejectKeywords)) continue;
-      matchedList.push({{ el, label, lower }});
+  const dialogQuery = cfg.dialogSelectors.join(', ');
+  const matchedList = [];
+
+  for (const root of collectRoots(document)) {{
+    let scopes = [root];
+    if (cfg.dialogsOnly) {{
+      try {{ scopes = Array.from(root.querySelectorAll(dialogQuery)); }} catch (e) {{ scopes = []; }}
+    }}
+    for (const scope of scopes) {{
+      let els = [];
+      try {{ els = Array.from(scope.querySelectorAll(selQuery)); }} catch (e) {{}}
+      for (const el of els) {{
+        if (!isVisible(el)) continue;
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+        if (isSubmitButton(el)) continue;
+        const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+        const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+        const label = rawText || aria;
+        if (!label || label.length > 70) continue;
+        const norm = normalizeLabel(label);
+        if (!norm || cfg.ignoreLabels.includes(norm) || cfg.ignoreLabels.includes(label.toLowerCase())) continue;
+        if (!matchesKeyword(norm, cfg.approveKeywords) && !matchesKeyword(norm, cfg.rejectKeywords)) continue;
+        matchedList.push({{ el, label, lower: label.toLowerCase(), norm }});
+      }}
     }}
   }}
 
-  // Prefer exact index+label match, then fallback to first label match
   let chosen = null;
   if (
     cfg.targetIndex >= 0 &&
@@ -719,7 +782,10 @@ def _build_click_action_js(
   ) {{
     chosen = matchedList[cfg.targetIndex];
   }} else {{
-    chosen = matchedList.find(item => item.lower === cfg.targetLabel) || null;
+    chosen =
+      matchedList.find(item => item.lower === cfg.targetLabel) ||
+      matchedList.find(item => item.norm === normalizeLabel(cfg.targetLabel)) ||
+      null;
   }}
 
   if (!chosen) {{
@@ -733,52 +799,93 @@ def _build_click_action_js(
 
 
 async def get_pending_actions(timeout: float = 3.0) -> list[dict[str, Any]]:
-    """Return currently visible approval/reject action buttons in the active chat target."""
+    """Return currently visible approval/reject action buttons across chat and workbench dialogs."""
     config.assert_localhost_only()
     health = await check_cdp_health(timeout=timeout)
-    matched_target = health.get("matched_target")
-    if not health.get("reachable") or not matched_target:
+    if not health.get("reachable"):
         return []
 
-    ws_url = str(matched_target["ws_url"])
-    _assert_local_ws_url(ws_url)
     selectors = load_selectors()
-    scan_js = _build_scan_actions_js(selectors)
+    targets = await list_cdp_targets(timeout=timeout)
+    matched_target = health.get("matched_target")
+    matched_ws = str(matched_target["ws_url"]) if matched_target else ""
 
+    scan_plan: list[tuple[str, bool]] = []
+    if matched_ws:
+        scan_plan.append((matched_ws, False))
+    for t in targets:
+        ws_url = str(t.get("webSocketDebuggerUrl") or "")
+        url = str(t.get("url") or "")
+        if not ws_url or ws_url == matched_ws or "devtools://" in url:
+            continue
+        is_workbench = t.get("type") == "page" or "workbench" in url.lower()
+        scan_plan.append((ws_url, is_workbench))
+
+    all_actions: list[dict[str, Any]] = []
     client_timeout = aiohttp.ClientTimeout(total=timeout + 2.0)
     async with aiohttp.ClientSession(timeout=client_timeout) as session:
-        async with session.ws_connect(ws_url) as ws:
-            cdp = CDPClient(ws)
-            res = await cdp.evaluate(scan_js, timeout=timeout)
-            return res if isinstance(res, list) else []
+        for ws_url, dialogs_only in scan_plan:
+            try:
+                _assert_local_ws_url(ws_url)
+                scan_js = _build_scan_actions_js(selectors, dialogs_only=dialogs_only)
+                async with session.ws_connect(ws_url) as ws:
+                    cdp = CDPClient(ws)
+                    res = await cdp.evaluate(scan_js, timeout=timeout)
+                    if isinstance(res, list):
+                        for item in res:
+                            if isinstance(item, dict):
+                                item["source"] = "workbench" if dialogs_only else "chat"
+                                all_actions.append(item)
+            except Exception as exc:
+                logger.debug("Action scan skipped on target: %s", exc)
+    return all_actions
 
 
 async def click_action_button(label: str, index: int = 0) -> dict[str, Any]:
-    """Click a visible approval/reject button in the active Antigravity chat target."""
+    """Click a visible approval/reject button in the active chat or workbench dialog."""
     config.assert_localhost_only()
     if not label.strip():
         raise ValueError("Button label cannot be empty")
 
     health = await check_cdp_health(timeout=4.0)
-    matched_target = health.get("matched_target")
-    if not health.get("reachable") or not matched_target:
+    if not health.get("reachable"):
         raise ConnectionError(health.get("error") or "CDP endpoint unreachable")
 
-    ws_url = str(matched_target["ws_url"])
-    _assert_local_ws_url(ws_url)
     selectors = load_selectors()
-    click_js = _build_click_action_js(selectors, label, index)
+    targets = await list_cdp_targets(timeout=3.0)
+    matched_target = health.get("matched_target")
+    matched_ws = str(matched_target["ws_url"]) if matched_target else ""
+
+    click_plan: list[tuple[str, bool]] = []
+    if matched_ws:
+        click_plan.append((matched_ws, False))
+    for t in targets:
+        ws_url = str(t.get("webSocketDebuggerUrl") or "")
+        url = str(t.get("url") or "")
+        if not ws_url or ws_url == matched_ws or "devtools://" in url:
+            continue
+        is_workbench = t.get("type") == "page" or "workbench" in url.lower()
+        click_plan.append((ws_url, is_workbench))
 
     client_timeout = aiohttp.ClientTimeout(total=10.0)
+    last_error = "Action button is no longer visible"
     async with aiohttp.ClientSession(timeout=client_timeout) as session:
-        async with session.ws_connect(ws_url) as ws:
-            cdp = CDPClient(ws)
-            res = await cdp.evaluate(click_js, timeout=5.0)
-            if not isinstance(res, dict) or not res.get("ok"):
-                raise RuntimeError(
-                    (res or {}).get("error", "Failed to click action button")
+        for ws_url, dialogs_only in click_plan:
+            try:
+                _assert_local_ws_url(ws_url)
+                click_js = _build_click_action_js(
+                    selectors, label, index, dialogs_only=dialogs_only
                 )
-            return res
+                async with session.ws_connect(ws_url) as ws:
+                    cdp = CDPClient(ws)
+                    res = await cdp.evaluate(click_js, timeout=5.0)
+                    if isinstance(res, dict) and res.get("ok"):
+                        return res
+                    if isinstance(res, dict) and res.get("error"):
+                        last_error = str(res["error"])
+            except Exception as exc:
+                last_error = str(exc)
+    raise RuntimeError(last_error)
 
 
 async def capture_screenshot(scope: str = "ide", timeout: float = 8.0) -> bytes:

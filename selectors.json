@@ -30,35 +30,56 @@
       "button",
       "[role='button']"
     ],
+    "workbench_dialog_selectors": [
+      "[role='dialog']",
+      "[role='alertdialog']",
+      ".monaco-dialog-box",
+      ".notifications-toasts"
+    ],
     "approve_keywords": [
       "run",
+      "run command",
+      "always run",
       "allow",
+      "allow once",
       "always allow",
+      "allow this",
       "accept",
+      "accept all",
       "approve",
       "proceed",
       "continue",
       "confirm",
       "yes",
-      "retry"
+      "retry",
+      "submit",
+      "apply",
+      "keep",
+      "trust"
     ],
     "reject_keywords": [
       "reject",
+      "reject all",
       "deny",
       "cancel",
       "decline",
       "abort",
       "no",
-      "dismiss"
+      "dismiss",
+      "skip",
+      "discard",
+      "revert"
     ],
     "ignore_labels": [
       "send",
       "send message",
       "stop",
+      "cancel (ctrl+d)",
       "new chat",
       "close",
       "copy",
-      "settings"
+      "settings",
+      "keep scrolling"
     ]
   }
 }
