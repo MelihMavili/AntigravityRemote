@@ -111,6 +111,8 @@ async def security_headers_middleware(
     )
     if request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
+    elif request.path == "/" or request.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 

@@ -9,18 +9,26 @@
   <title>Antigravity Remote</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=2">
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
-      <div class="brand">
-        <img src="/static/icon.svg" alt="" class="brand-icon" width="24" height="24">
+      <div class="topbar-left">
+        <button id="menu-btn" class="menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="nav-menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+          <span id="menu-action-dot" class="menu-dot hidden"></span>
+        </button>
         <div class="brand-text">
-          <h1>Antigravity Remote</h1>
+          <h1 id="page-title">Antigravity Remote</h1>
           <span id="conv-id" class="conv-id">No active session</span>
         </div>
       </div>
+
       <div class="badges" aria-live="polite">
         <span id="agent-badge" class="badge badge-idle">
           <span class="dot"></span>
@@ -35,15 +43,18 @@
       </div>
     </header>
 
-    <nav class="tabbar" role="tablist" aria-label="Views">
-      <button class="tab-btn active" data-tab="chat" role="tab" aria-selected="true" type="button">
-        Chat <span id="tab-action-dot" class="tab-dot hidden"></span>
+    <!-- HAMBURGER DROPDOWN MENU -->
+    <div id="nav-backdrop" class="nav-backdrop hidden"></div>
+    <nav id="nav-menu" class="nav-menu hidden" role="menu" aria-label="Navigation menu">
+      <button class="nav-item active" data-tab="chat" role="menuitem" type="button">
+        <span>Chat</span>
+        <span id="nav-action-badge" class="nav-pill hidden">Approval</span>
       </button>
-      <button class="tab-btn" data-tab="preview" role="tab" aria-selected="false" type="button">
-        Preview
+      <button class="nav-item" data-tab="preview" role="menuitem" type="button">
+        <span>Live IDE &amp; Preview</span>
       </button>
-      <button class="tab-btn" data-tab="reports" role="tab" aria-selected="false" type="button">
-        Reports
+      <button class="nav-item" data-tab="reports" role="menuitem" type="button">
+        <span>Visual Reports</span>
       </button>
     </nav>
 
@@ -168,6 +179,6 @@
     <div id="toast" class="toast hidden" role="status" aria-live="assertive"></div>
   </div>
 
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js?v=2" defer></script>
 </body>
 </html>

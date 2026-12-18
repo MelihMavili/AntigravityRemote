@@ -14,13 +14,23 @@
   const inputEl = document.getElementById("prompt-input");
   const sendBtn = document.getElementById("send-btn");
 
-  // Tabs
-  const tabBtns = Array.from(document.querySelectorAll(".tab-btn"));
-  const tabActionDot = document.getElementById("tab-action-dot");
+  // Hamburger menu navigation
+  const menuBtn = document.getElementById("menu-btn");
+  const navMenu = document.getElementById("nav-menu");
+  const navBackdrop = document.getElementById("nav-backdrop");
+  const navItems = Array.from(document.querySelectorAll(".nav-item"));
+  const menuActionDot = document.getElementById("menu-action-dot");
+  const navActionBadge = document.getElementById("nav-action-badge");
+  const pageTitleEl = document.getElementById("page-title");
   const views = {
     chat: document.getElementById("view-chat"),
     preview: document.getElementById("view-preview"),
     reports: document.getElementById("view-reports"),
+  };
+  const viewTitles = {
+    chat: "Antigravity Remote",
+    preview: "Live IDE & Preview",
+    reports: "Visual Reports",
   };
 
   // Approval action bar
@@ -68,16 +78,36 @@
     }, 3500);
   }
 
+  function setMenuOpen(open) {
+    navMenu.classList.toggle("hidden", !open);
+    navBackdrop.classList.toggle("hidden", !open);
+    menuBtn.setAttribute("aria-expanded", String(open));
+  }
+
+  menuBtn.addEventListener("click", () => {
+    const isHidden = navMenu.classList.contains("hidden");
+    setMenuOpen(isHidden);
+  });
+  navBackdrop.addEventListener("click", () => setMenuOpen(false));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") setMenuOpen(false);
+  });
+
   function switchTab(tabName) {
     activeTab = tabName;
-    for (const btn of tabBtns) {
-      const isActive = btn.dataset.tab === tabName;
-      btn.classList.toggle("active", isActive);
-      btn.setAttribute("aria-selected", String(isActive));
+    for (const btn of navItems) {
+      btn.classList.toggle("active", btn.dataset.tab === tabName);
     }
     for (const [key, el] of Object.entries(views)) {
       el.classList.toggle("active", key === tabName);
     }
+    if (pageTitleEl) {
+      pageTitleEl.textContent = viewTitles[tabName] || "Antigravity Remote";
+    }
+    if (tabName === "chat") {
+      menuActionDot.classList.add("hidden");
+    }
+    setMenuOpen(false);
     if (tabName === "preview") {
       loadScreenshots();
       scanLocalPorts();
@@ -86,7 +116,7 @@
     }
   }
 
-  for (const btn of tabBtns) {
+  for (const btn of navItems) {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   }
 
@@ -160,14 +190,16 @@
     const list = Array.isArray(actions) ? actions : [];
     if (list.length === 0) {
       actionBarEl.classList.add("hidden");
-      tabActionDot.classList.add("hidden");
+      menuActionDot.classList.add("hidden");
+      navActionBadge.classList.add("hidden");
       actionButtonsEl.innerHTML = "";
       actionContextEl.textContent = "";
       return;
     }
 
     actionBarEl.classList.remove("hidden");
-    tabActionDot.classList.toggle("hidden", activeTab === "chat");
+    menuActionDot.classList.toggle("hidden", activeTab === "chat");
+    navActionBadge.classList.remove("hidden");
 
     const ctx = list.find((a) => a.context)?.context || "Antigravity IDE is waiting for confirmation.";
     actionContextEl.textContent = ctx;
