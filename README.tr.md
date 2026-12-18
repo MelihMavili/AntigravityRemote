@@ -8,7 +8,11 @@ Windows 11 üzerindeki Antigravity IDE'yi yalnızca kendi özel Tailscale ağın
 
 - **Canlı Konuşma İzleme:** Antigravity IDE'nin yerel kayıt dosyalarını (`transcript_full.jsonl` / `transcript.jsonl`) izler; eski mesajları yeni bildirim olarak tekrarlamadan `USER_INPUT`, `PLANNER_RESPONSE`, `ERROR_MESSAGE` ve `IDLE / RUNNING / ERROR` durumlarını canlı aktarır.
 - **Yerel CDP ile Mesaj Gönderme ve Uzaktan Onay Butonları:** Yalnızca `127.0.0.1:9222` üzerindeki Chrome DevTools Protocol üzerinden sohbet kutusuna istem gönderir ve IDE'de çıkan onay butonlarını (`Run`, `Allow`, `Accept`, `Reject`, `Cancel`) canlı olarak telefon ekranına taşır.
-- **Canlı IDE Ekran Görüntüsü ve Yerel Uygulama Önizleme (`Preview` sekmesi):** Sıfır ek bağımlılıkla (`Page.captureScreenshot`) anlık IDE/sohbet ekran görüntüsü alır, galeride saklar ve yerel geliştirme sunucularını (`127.0.0.1:<port>`) Tailscale üzerinden telefonunuzda canlı önizler.
+- **Canlı IDE, Masaüstü Penceresi ve Yerel Uygulama Önizleme (`Live IDE & Preview` menüsü):**
+  - Antigravity IDE/sohbet görüntüsünü CDP (`Page.captureScreenshot`) ile, **veya** açık herhangi bir Windows masaüstü penceresini (ör. Python/Tkinter, PyQt, Electron) ve tam ekranı sıfır ek bağımlılıkla Win32 API üzerinden yakalar.
+  - Diski doldurmadan bellekte çalışan **Live Watch** (`2s / 3s / 5s`) canlı izleme anahtarı ve tek dokunuşla **Save Snapshot** desteği sunar.
+  - Yerel web geliştirme sunucularını (`127.0.0.1:<port>`) HTML kök-göreli yol düzeltmesiyle Tailscale üzerinden güvenle önizler.
+  - *Not:* Masaüstü / pencere yakalama özelliği **kilidi açık bir Windows oturumu** gerektirir (`Win+L` ile ekran kilitlendiğinde Windows DWM masaüstü çizimini durdurduğu için yakalanan kareler siyah görünebilir). Antigravity IDE/Sohbet CDP yakalaması ve canlı sohbet takibi ekran kilitliyken de çalışmaya devam eder.
 - **Görselli HTML Rapor Arşivi (`Reports` sekmesi):** Çekilen ekran görüntülerini, `git diff --stat` özetini ve son konuşma akışını tek dosyada toplayan indirilebilir karanlık tema HTML raporları üretir ve arşivler.
 - **Mobil Öncelikli Karanlık PWA:** Harici CDN kullanmayan, Android'de **"Ana Ekrana Ekle"** destekli karanlık tema arayüzü.
 - **Otomatik Başlangıç Güvenlik Denetimi (`preflight.py`):** Başlamadan önce `pip-audit -r requirements.txt` ile CVE taraması yapar (açık varsa başlatmayı durdurur), katı `127.0.0.1` bağlantısını, CDP seçicilerini ve Tailscale durumunu doğrular.

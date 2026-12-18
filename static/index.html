@@ -9,7 +9,7 @@
   <title>Antigravity Remote</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=3">
+  <link rel="stylesheet" href="/static/style.css?v=4">
 </head>
 <body>
   <div class="app-shell">
@@ -96,23 +96,54 @@
       </footer>
     </section>
 
-    <!-- PREVIEW VIEW (Layer A Screenshots + Layer C Local App Proxy) -->
+    <!-- PREVIEW VIEW (Layer A Screenshots + Desktop Windows + Layer C Local App Proxy) -->
     <section id="view-preview" class="view panel-scroll">
       <div class="panel-card">
         <div class="panel-card-head">
-          <h2>Live IDE Screenshots</h2>
-          <div class="btn-row">
-            <button id="btn-shot-ide" class="btn btn-primary" type="button">Capture IDE</button>
-            <button id="btn-shot-chat" class="btn btn-secondary" type="button">Capture Chat</button>
+          <h2>Live Screen &amp; Window Watch</h2>
+          <span id="live-watch-pill" class="badge badge-idle">PAUSED</span>
+        </div>
+
+        <div class="capture-controls">
+          <div class="control-row">
+            <select id="capture-source" class="select-input" aria-label="Capture source">
+              <option value="ide">Antigravity IDE (CDP)</option>
+              <option value="chat">Antigravity Chat (CDP)</option>
+              <option value="desktop">Full Desktop Screen (Win32)</option>
+              <optgroup id="capture-windows-group" label="Open Desktop Windows"></optgroup>
+            </select>
+            <button id="btn-refresh-windows" class="btn btn-secondary" type="button" title="Refresh open desktop windows">
+              Refresh
+            </button>
+          </div>
+
+          <div class="control-row">
+            <select id="live-interval" class="select-input" aria-label="Live watch interval">
+              <option value="0">Live Watch: Off</option>
+              <option value="2000">Live Watch: Every 2s</option>
+              <option value="3000">Live Watch: Every 3s</option>
+              <option value="5000">Live Watch: Every 5s</option>
+            </select>
+            <button id="btn-capture-once" class="btn btn-secondary" type="button">Preview Now</button>
+            <button id="btn-save-snapshot" class="btn btn-primary" type="button">Save Snapshot</button>
           </div>
         </div>
+
+        <p class="info-note">
+          Note: Desktop &amp; Window capture (e.g. Tkinter/PyQt apps) requires an unlocked Windows session &mdash; when locked (<code>Win+L</code>), Windows suspends desktop rendering and frames may appear black. IDE/Chat CDP capture works even while locked.
+        </p>
+
         <div id="latest-shot-wrap" class="latest-shot-wrap hidden">
           <a id="latest-shot-link" href="#" target="_blank" rel="noopener">
-            <img id="latest-shot-img" class="latest-shot-img" alt="Latest IDE screenshot">
+            <img id="latest-shot-img" class="latest-shot-img" alt="Latest live frame">
           </a>
         </div>
+
+        <div class="panel-card-head">
+          <h2>Saved Snapshots</h2>
+        </div>
         <div id="shots-grid" class="shots-grid">
-          <p class="muted">No screenshots captured yet.</p>
+          <p class="muted">No snapshots saved yet.</p>
         </div>
       </div>
 
@@ -179,6 +210,6 @@
     <div id="toast" class="toast hidden" role="status" aria-live="assertive"></div>
   </div>
 
-  <script src="/static/app.js?v=3" defer></script>
+  <script src="/static/app.js?v=4" defer></script>
 </body>
 </html>

@@ -38,9 +38,14 @@
   const actionContextEl = document.getElementById("action-context");
   const actionButtonsEl = document.getElementById("action-buttons");
 
-  // Preview & Screenshots
-  const btnShotIde = document.getElementById("btn-shot-ide");
-  const btnShotChat = document.getElementById("btn-shot-chat");
+  // Preview, Desktop Windows & Live Watch
+  const captureSourceEl = document.getElementById("capture-source");
+  const captureWindowsGroup = document.getElementById("capture-windows-group");
+  const btnRefreshWindows = document.getElementById("btn-refresh-windows");
+  const liveIntervalEl = document.getElementById("live-interval");
+  const liveWatchPill = document.getElementById("live-watch-pill");
+  const btnCaptureOnce = document.getElementById("btn-capture-once");
+  const btnSaveSnapshot = document.getElementById("btn-save-snapshot");
   const latestShotWrap = document.getElementById("latest-shot-wrap");
   const latestShotLink = document.getElementById("latest-shot-link");
   const latestShotImg = document.getElementById("latest-shot-img");
@@ -109,10 +114,15 @@
     }
     setMenuOpen(false);
     if (tabName === "preview") {
+      loadWindows();
       loadScreenshots();
       scanLocalPorts();
-    } else if (tabName === "reports") {
-      loadReports();
+      syncLiveWatchTimer();
+    } else {
+      stopLiveWatchTimer();
+      if (tabName === "reports") {
+        loadReports();
+      }
     }
   }
 
@@ -316,35 +326,142 @@
     scrollToBottom();
   }
 
-  // --- Screenshots & Local Preview ---
-  async function captureScreenshot(scope, triggerBtn) {
-    triggerBtn.disabled = true;
+  // --- Desktop Window Capture, Live Watch & Local Preview ---
+  let liveTimer = null;
+  let liveInFlight = false;
+
+  function parseSelectedSource() {
+    const val = captureSourceEl.value || "ide";
+    if (val.startsWith("win:")) {
+      return { scope: "window", hwnd: Number(val.slice(4)) };
+    }
+    return { scope: val, hwnd: null };
+  }
+
+  function buildLiveFrameUrl() {
+    const { scope, hwnd } = parseSelectedSource();
+    const params = new URLSearchParams({ scope, t: String(Date.now()) });
+    if (hwnd) params.set("hwnd", String(hwnd));
+    return `/api/live-frame?${params.toString()}`;
+  }
+
+  async function loadWindows() {
     try {
+      const prevVal = captureSourceEl.value;
+      const resp = await fetch("/api/windows");
+      const data = await resp.json();
+      const wins = data.windows || [];
+      captureWindowsGroup.innerHTML = "";
+      for (const w of wins) {
+        const opt = document.createElement("option");
+        opt.value = `win:${w.hwnd}`;
+        opt.textContent = `${w.title} (${w.width}x${w.height})`;
+        captureWindowsGroup.appendChild(opt);
+      }
+      if (Array.from(captureSourceEl.options).some((o) => o.value === prevVal)) {
+        captureSourceEl.value = prevVal;
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }
+
+  async function fetchLiveFrame({ showErrors = false } = {}) {
+    if (liveInFlight) return;
+    liveInFlight = true;
+    try {
+      const url = buildLiveFrameUrl();
+      const resp = await fetch(url, { cache: "no-store" });
+      if (!resp.ok) {
+        if (showErrors) {
+          const err = await resp.json().catch(() => ({}));
+          showToast(err.error || `Capture failed (HTTP ${resp.status})`, "error");
+        }
+        return;
+      }
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const prevUrl = latestShotImg.dataset.blobUrl;
+      latestShotImg.src = objUrl;
+      latestShotImg.dataset.blobUrl = objUrl;
+      latestShotLink.href = objUrl;
+      latestShotWrap.classList.remove("hidden");
+      if (prevUrl) URL.revokeObjectURL(prevUrl);
+    } catch (err) {
+      if (showErrors) showToast(`Network error: ${err.message}`, "error");
+    } finally {
+      liveInFlight = false;
+    }
+  }
+
+  function stopLiveWatchTimer() {
+    if (liveTimer !== null) {
+      clearInterval(liveTimer);
+      liveTimer = null;
+    }
+    liveWatchPill.className = "badge badge-idle";
+    liveWatchPill.textContent = "PAUSED";
+  }
+
+  function syncLiveWatchTimer() {
+    stopLiveWatchTimer();
+    const ms = Number(liveIntervalEl.value || 0);
+    if (ms > 0 && activeTab === "preview" && document.visibilityState === "visible") {
+      liveWatchPill.className = "badge badge-ok";
+      liveWatchPill.textContent = `LIVE ${ms / 1000}s`;
+      fetchLiveFrame({ showErrors: false });
+      liveTimer = setInterval(() => fetchLiveFrame({ showErrors: false }), ms);
+    }
+  }
+
+  btnRefreshWindows.addEventListener("click", async () => {
+    btnRefreshWindows.disabled = true;
+    await loadWindows();
+    btnRefreshWindows.disabled = false;
+    showToast("Window list refreshed", "ok");
+  });
+
+  liveIntervalEl.addEventListener("change", syncLiveWatchTimer);
+  captureSourceEl.addEventListener("change", () => {
+    if (Number(liveIntervalEl.value || 0) > 0) {
+      fetchLiveFrame({ showErrors: true });
+    }
+  });
+  document.addEventListener("visibilitychange", syncLiveWatchTimer);
+
+  btnCaptureOnce.addEventListener("click", async () => {
+    btnCaptureOnce.disabled = true;
+    await fetchLiveFrame({ showErrors: true });
+    btnCaptureOnce.disabled = false;
+  });
+
+  btnSaveSnapshot.addEventListener("click", async () => {
+    btnSaveSnapshot.disabled = true;
+    try {
+      const { scope, hwnd } = parseSelectedSource();
+      const payload = hwnd ? { scope, hwnd } : { scope };
       const resp = await fetch("/api/screenshot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scope }),
+        body: JSON.stringify(payload),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) {
-        showToast(data.error || "Screenshot failed", "error");
+        showToast(data.error || "Snapshot failed", "error");
         return;
       }
       const shot = data.screenshot;
       latestShotImg.src = shot.url;
       latestShotLink.href = shot.url;
       latestShotWrap.classList.remove("hidden");
-      showToast("Screenshot captured", "ok");
+      showToast("Snapshot saved", "ok");
       loadScreenshots();
     } catch (err) {
       showToast(`Network error: ${err.message}`, "error");
     } finally {
-      triggerBtn.disabled = false;
+      btnSaveSnapshot.disabled = false;
     }
-  }
-
-  btnShotIde.addEventListener("click", () => captureScreenshot("ide", btnShotIde));
-  btnShotChat.addEventListener("click", () => captureScreenshot("chat", btnShotChat));
+  });
 
   async function loadScreenshots() {
     try {

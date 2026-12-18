@@ -8,7 +8,11 @@ Lightweight, security-first, self-hosted remote monitoring and control web panel
 
 - **Live Transcript Monitoring:** Watches Antigravity IDE transcripts (`transcript_full.jsonl` / `transcript.jsonl`) and streams `USER_INPUT`, `PLANNER_RESPONSE`, `ERROR_MESSAGE`, and `IDLE / RUNNING / ERROR` status transitions in real time without replaying old history as new notifications.
 - **Direct Prompt Injection & Remote Approvals via Local CDP:** Connects strictly to `127.0.0.1:9222` over Chrome DevTools Protocol to inject prompts and surface live IDE approval buttons (`Run`, `Allow`, `Accept`, `Reject`, `Cancel`) directly on your phone.
-- **Live IDE Screenshots & Local App Preview (`Preview` tab):** Capture live PNG screenshots of Antigravity IDE or chat via CDP (`Page.captureScreenshot`), browse saved screenshots, and preview any local dev web app (`127.0.0.1:<port>`) safely over Tailscale.
+- **Live IDE, Desktop Window & Local App Preview (`Live IDE & Preview` menu):**
+  - Capture Antigravity IDE/Chat via CDP (`Page.captureScreenshot`), **or** list and capture any open Windows desktop window (e.g. Python/Tkinter, PyQt, Electron) or full screen using zero-dependency Win32 APIs.
+  - Includes a lightweight **Live Watch** interval toggle (`2s / 3s / 5s`) that streams frames in memory without filling disk, plus one-tap **Save Snapshot**.
+  - Preview local web dev servers (`127.0.0.1:<port>`) safely over Tailscale with automatic HTML root-relative asset path rewriting.
+  - *Note:* Windows desktop/window capture requires an **unlocked Windows session** (when locked with `Win+L`, Windows DWM suspends desktop rendering and captures may appear black). IDE/Chat CDP capture and chat monitoring continue working even while locked.
 - **Standalone Visual HTML Reports (`Reports` tab):** Generate and archive self-contained dark-mode HTML reports bundling captured screenshots, `git diff --stat`, and recent session activity — viewable in-browser or downloadable as a single `.html` file.
 - **Mobile-First Dark PWA:** Clean, zero-CDN web interface with `manifest.json` so you can "Add to Home Screen" on Android.
 - **Automatic Startup Security Gate (`preflight.py`):** Runs `pip-audit -r requirements.txt` before launch (aborts if any CVE is found), verifies strict `127.0.0.1` binding, and checks CDP selectors & Tailscale status.

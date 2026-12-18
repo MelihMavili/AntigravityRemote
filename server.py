@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import sys
 from logging.handlers import RotatingFileHandler
@@ -23,6 +24,7 @@ from aiohttp import WSMsgType, web
 import cdp_injector
 import config
 import report_manager
+import window_capture
 from transcript_watcher import TranscriptWatcher
 
 logger = logging.getLogger("antigravity_remote.server")
@@ -352,19 +354,66 @@ def build_app() -> web.Application:
             await state.refresh_pending_actions()
             return web.json_response({"ok": False, "error": str(exc)}, status=409)
 
+    async def _capture_frame_bytes(scope: str, hwnd: int | None = None) -> bytes:
+        if scope in {"ide", "chat"}:
+            return await cdp_injector.capture_screenshot(scope=scope)
+        if scope == "desktop":
+            return await asyncio.to_thread(window_capture.capture_fullscreen)
+        if scope == "window":
+            if hwnd is None:
+                raise ValueError("Window handle (hwnd) is required for window capture")
+            return await asyncio.to_thread(window_capture.capture_window, hwnd)
+        raise ValueError(f"Unsupported capture scope: {scope!r}")
+
+    async def api_list_windows(_request: web.Request) -> web.Response:
+        try:
+            windows = await asyncio.to_thread(window_capture.list_windows)
+            return web.json_response({"ok": True, "windows": windows})
+        except Exception as exc:
+            logger.exception("Failed to list Windows desktop windows")
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    async def api_live_frame(request: web.Request) -> web.StreamResponse:
+        scope = request.query.get("scope", "ide").strip().lower()
+        hwnd_raw = request.query.get("hwnd", "").strip()
+        hwnd = int(hwnd_raw) if hwnd_raw.isdigit() else None
+        try:
+            png_bytes = await _capture_frame_bytes(scope, hwnd)
+            return web.Response(
+                body=png_bytes,
+                headers={
+                    "Content-Type": "image/png",
+                    "Cache-Control": "no-store",
+                },
+            )
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except ConnectionError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=503)
+        except Exception as exc:
+            logger.debug("Live frame capture failed (%s): %s", scope, exc)
+            return web.json_response({"ok": False, "error": str(exc)}, status=502)
+
     async def api_capture_screenshot(request: web.Request) -> web.Response:
         scope = "ide"
+        hwnd: int | None = None
         try:
             body = await request.json()
-            if isinstance(body, dict) and body.get("scope") in {"ide", "chat"}:
-                scope = str(body["scope"])
+            if isinstance(body, dict):
+                if body.get("scope") in {"ide", "chat", "desktop", "window"}:
+                    scope = str(body["scope"])
+                if body.get("hwnd") is not None:
+                    hwnd = int(body["hwnd"])
         except Exception:
             pass
         try:
-            png_bytes = await cdp_injector.capture_screenshot(scope=scope)
-            meta = report_manager.save_screenshot(png_bytes, scope=scope)
-            logger.info("Captured %s screenshot: %s", scope, meta["filename"])
+            png_bytes = await _capture_frame_bytes(scope, hwnd)
+            label = f"win_{hwnd}" if scope == "window" and hwnd else scope
+            meta = report_manager.save_screenshot(png_bytes, scope=label)
+            logger.info("Captured %s screenshot: %s", label, meta["filename"])
             return web.json_response({"ok": True, "screenshot": meta})
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
         except ConnectionError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=503)
         except Exception as exc:
@@ -526,6 +575,25 @@ def build_app() -> web.Application:
                     if loc and loc.startswith("/"):
                         resp_headers["Location"] = f"/preview/{port}{loc}"
                     data = await upstream.read()
+                    ctype = (
+                        resp_headers.get("Content-Type")
+                        or resp_headers.get("content-type")
+                        or ""
+                    ).lower()
+                    if "text/html" in ctype:
+                        try:
+                            html_text = data.decode("utf-8", errors="replace")
+                            prefix = f"/preview/{port}/"
+                            # Rewrite root-relative src/href/action="/..." (but not "//...")
+                            html_text = re.sub(
+                                r'''(\b(?:href|src|action)\s*=\s*["'])/(?!/)''',
+                                rf"\1{prefix}",
+                                html_text,
+                                flags=re.IGNORECASE,
+                            )
+                            data = html_text.encode("utf-8")
+                        except Exception:
+                            pass
                     return web.Response(
                         status=upstream.status,
                         body=data,
@@ -567,6 +635,8 @@ def build_app() -> web.Application:
     app.router.add_post("/api/send", api_send)
     app.router.add_get("/api/actions", api_actions)
     app.router.add_post("/api/action", api_click_action)
+    app.router.add_get("/api/windows", api_list_windows)
+    app.router.add_get("/api/live-frame", api_live_frame)
     app.router.add_post("/api/screenshot", api_capture_screenshot)
     app.router.add_get("/api/screenshots", api_list_screenshots)
     app.router.add_get("/api/screenshots/{filename}", api_get_screenshot)
