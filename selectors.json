@@ -1,0 +1,28 @@
+{
+  "_comment": "Verified DOM selectors for Antigravity IDE chat injection (discovered via inspect_cdp.py).",
+  "verified": true,
+  "search_iframes": true,
+  "target_url_patterns": [
+    "hostVariant=antigravity-ide",
+    "extensionView=true",
+    "antigravity",
+    "vscode-webview",
+    "workbench"
+  ],
+  "target_title_patterns": [
+    "Antigravity"
+  ],
+  "chat_input": [
+    "div[contenteditable='true'][aria-label='Message input']",
+    "div[contenteditable='true'][data-lexical-editor='true']",
+    "div[contenteditable='true'][role='combobox']",
+    "div[contenteditable='true'][role='textbox']"
+  ],
+  "submit_button": [
+    "button[data-testid='send-button']",
+    "button[aria-label='Send message']",
+    "button.agy-send-button",
+    "button[aria-label*='Send' i]"
+  ],
+  "submit_mode": "button_or_enter"
+}

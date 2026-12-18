@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+logs/
+
+# Personal local launchers and notes (keep only *.example.bat in git)
+Antigravity_Remote_Baslat.bat
+Antigravity_Remote_Durdur.bat
+CHECKPOINT.md
