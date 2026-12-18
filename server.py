@@ -108,7 +108,7 @@ async def security_headers_middleware(
         "style-src 'self' 'unsafe-inline'; "
         "script-src 'self'; "
         "connect-src 'self' ws: wss:; "
-        "img-src 'self' data:; "
+        "img-src 'self' data: blob:; "
         "frame-src 'self'"
     )
     if request.path.startswith("/api/"):

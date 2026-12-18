@@ -9,7 +9,7 @@
   <title>Antigravity Remote</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=4">
+  <link rel="stylesheet" href="/static/style.css?v=5">
 </head>
 <body>
   <div class="app-shell">
@@ -107,9 +107,8 @@
         <div class="capture-controls">
           <div class="control-row">
             <select id="capture-source" class="select-input" aria-label="Capture source">
+              <option value="desktop" selected>Full Desktop Screen (Win32)</option>
               <option value="ide">Antigravity IDE (CDP)</option>
-              <option value="chat">Antigravity Chat (CDP)</option>
-              <option value="desktop">Full Desktop Screen (Win32)</option>
               <optgroup id="capture-windows-group" label="Open Desktop Windows"></optgroup>
             </select>
             <button id="btn-refresh-windows" class="btn btn-secondary" type="button" title="Refresh open desktop windows">
@@ -137,6 +136,7 @@
           <a id="latest-shot-link" href="#" target="_blank" rel="noopener">
             <img id="latest-shot-img" class="latest-shot-img" alt="Latest live frame">
           </a>
+          <div id="live-frame-meta" class="live-frame-meta"></div>
         </div>
 
         <div class="panel-card-head">
@@ -210,6 +210,6 @@
     <div id="toast" class="toast hidden" role="status" aria-live="assertive"></div>
   </div>
 
-  <script src="/static/app.js?v=4" defer></script>
+  <script src="/static/app.js?v=5" defer></script>
 </body>
 </html>

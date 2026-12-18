@@ -49,6 +49,7 @@
   const latestShotWrap = document.getElementById("latest-shot-wrap");
   const latestShotLink = document.getElementById("latest-shot-link");
   const latestShotImg = document.getElementById("latest-shot-img");
+  const liveFrameMeta = document.getElementById("live-frame-meta");
   const shotsGrid = document.getElementById("shots-grid");
   const btnScanPorts = document.getElementById("btn-scan-ports");
   const detectedPortsEl = document.getElementById("detected-ports");
@@ -329,9 +330,10 @@
   // --- Desktop Window Capture, Live Watch & Local Preview ---
   let liveTimer = null;
   let liveInFlight = false;
+  let liveFrameCount = 0;
 
   function parseSelectedSource() {
-    const val = captureSourceEl.value || "ide";
+    const val = captureSourceEl.value || "desktop";
     if (val.startsWith("win:")) {
       return { scope: "window", hwnd: Number(val.slice(4)) };
     }
@@ -371,24 +373,25 @@
     liveInFlight = true;
     try {
       const url = buildLiveFrameUrl();
-      const resp = await fetch(url, { cache: "no-store" });
-      if (!resp.ok) {
-        if (showErrors) {
-          const err = await resp.json().catch(() => ({}));
-          showToast(err.error || `Capture failed (HTTP ${resp.status})`, "error");
-        }
-        return;
-      }
-      const blob = await resp.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const prevUrl = latestShotImg.dataset.blobUrl;
-      latestShotImg.src = objUrl;
-      latestShotImg.dataset.blobUrl = objUrl;
-      latestShotLink.href = objUrl;
-      latestShotWrap.classList.remove("hidden");
-      if (prevUrl) URL.revokeObjectURL(prevUrl);
+      await new Promise((resolve, reject) => {
+        const probe = new Image();
+        probe.onload = () => {
+          latestShotImg.src = url;
+          latestShotLink.href = url;
+          latestShotWrap.classList.remove("hidden");
+          liveFrameCount += 1;
+          const label = captureSourceEl.options[captureSourceEl.selectedIndex]?.textContent || "Live";
+          const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+          if (liveFrameMeta) {
+            liveFrameMeta.textContent = `Frame #${liveFrameCount} · ${nowStr} · ${label}`;
+          }
+          resolve();
+        };
+        probe.onerror = () => reject(new Error("Frame capture failed (window closed or unavailable)"));
+        probe.src = url;
+      });
     } catch (err) {
-      if (showErrors) showToast(`Network error: ${err.message}`, "error");
+      if (showErrors) showToast(err.message || "Capture failed", "error");
     } finally {
       liveInFlight = false;
     }

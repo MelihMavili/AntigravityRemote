@@ -625,7 +625,7 @@ def _build_scan_actions_js(
         const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
         const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
         const label = rawText || aria;
-        if (!label || label.length > 70) continue;
+        if (!label || label.length > 32 || label.split(' ').length > 4) continue;
 
         const norm = normalizeLabel(label);
         if (!norm || cfg.ignoreLabels.includes(norm) || cfg.ignoreLabels.includes(label.toLowerCase())) continue;
@@ -765,7 +765,7 @@ def _build_click_action_js(
         const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
         const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
         const label = rawText || aria;
-        if (!label || label.length > 70) continue;
+        if (!label || label.length > 32 || label.split(' ').length > 4) continue;
         const norm = normalizeLabel(label);
         if (!norm || cfg.ignoreLabels.includes(norm) || cfg.ignoreLabels.includes(label.toLowerCase())) continue;
         if (!matchesKeyword(norm, cfg.approveKeywords) && !matchesKeyword(norm, cfg.rejectKeywords)) continue;

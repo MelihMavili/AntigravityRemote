@@ -469,6 +469,15 @@ body {
   display: block;
 }
 
+.live-frame-meta {
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+}
+
 .shots-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
