@@ -1,6 +1,6 @@
 # Antigravity Remote
 
-> **Dil:** [English](README.md) | Türkçe
+> **Dil:** [English](README.md) | Türkçe | **Detaylı Kılavuz:** [GUIDE.tr.md](GUIDE.tr.md) | [GUIDE.md](GUIDE.md)
 
 **Windows 11, macOS ve Linux** üzerindeki Antigravity IDE'yi yalnızca kendi özel Tailscale ağınız (`tailscale serve`) üzerinden telefonunuzdan izlemenizi ve kontrol etmenizi sağlayan hafif, güvenlik odaklı, kendi sunucunuzda çalışan (self-hosted) web paneli.
 

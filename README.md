@@ -1,6 +1,6 @@
 # Antigravity Remote
 
-> **Language:** English | [Türkçe](README.tr.md)
+> **Language:** English | [Türkçe](README.tr.md) | **Detailed Guide:** [GUIDE.md](GUIDE.md) | [GUIDE.tr.md](GUIDE.tr.md)
 
 Lightweight, security-first, self-hosted remote monitoring and control web panel for Antigravity IDE on **Windows 11, macOS, and Linux**, accessed exclusively over your private Tailscale network (`tailscale serve`).
 

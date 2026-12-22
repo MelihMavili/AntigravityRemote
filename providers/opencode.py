@@ -110,6 +110,8 @@ class OpenCodeProvider(BaseProvider):
             if base_url
             else f"http://{config.OPENCODE_HOST}:{config.OPENCODE_PORT}"
         )
+        self.api_prefix: str = "/api"
+        self.server_version: str = ""
         self.reachable: bool = False
         self.last_error: str | None = "Not checked yet"
         self.agent_status: str = "IDLE"
@@ -120,6 +122,13 @@ class OpenCodeProvider(BaseProvider):
         self._sse_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._ready_event = asyncio.Event()
+
+    @property
+    def api_base(self) -> str:
+        return f"{self.base_url}{self.api_prefix}"
+
+    def _json_headers(self) -> dict[str, str]:
+        return {"Accept": "application/json"}
 
     def _auth(self) -> aiohttp.BasicAuth | None:
         if config.OPENCODE_PASSWORD:
@@ -195,32 +204,69 @@ class OpenCodeProvider(BaseProvider):
         prev = self.public_health()
         timeout = aiohttp.ClientTimeout(total=3.0)
         try:
-            async with aiohttp.ClientSession(timeout=timeout, auth=self._auth()) as session:
-                async with session.get(f"{self.base_url}/session") as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
+            async with aiohttp.ClientSession(
+                timeout=timeout, auth=self._auth(), headers=self._json_headers()
+            ) as session:
+                # 1. Detect OpenCode v2 (/api/info) vs legacy v1 (/session)
+                detected = False
+                async with session.get(f"{self.base_url}/api/info") as info_resp:
+                    if info_resp.status == 401:
+                        self.reachable = False
+                        self.last_error = "OpenCode returned HTTP 401 — set OPENCODE_SERVER_PASSWORD before starting."
+                        detected = True
+                    elif (
+                        info_resp.status == 200
+                        and "application/json" in (info_resp.headers.get("Content-Type") or "").lower()
+                    ):
+                        info = await info_resp.json()
+                        self.api_prefix = "/api"
+                        self.server_version = str(info.get("version") or "")
                         self.reachable = True
                         self._ready_event.set()
                         self.last_error = None
-                        if isinstance(data, list) and data:
-                            # Pick most recently updated session if none attached
-                            sessions = sorted(
-                                [s for s in data if isinstance(s, dict) and s.get("id")],
-                                key=lambda s: (s.get("time") or {}).get("updated", 0)
-                                if isinstance(s.get("time"), dict)
-                                else 0,
-                                reverse=True,
-                            )
-                            if sessions and not self.active_session_id:
-                                self.active_session_id = str(sessions[0]["id"])
-                                await self._load_session_history(session, self.active_session_id)
-                    else:
-                        self.reachable = False
-                        self.last_error = f"OpenCode returned HTTP {resp.status}"
-        except Exception:
+                        detected = True
+
+                if not detected:
+                    # Fallback for OpenCode v1 (root /session JSON)
+                    async with session.get(f"{self.base_url}/session") as v1_resp:
+                        if v1_resp.status == 401:
+                            self.reachable = False
+                            self.last_error = "OpenCode returned HTTP 401 — set OPENCODE_SERVER_PASSWORD before starting."
+                        elif (
+                            v1_resp.status == 200
+                            and "application/json" in (v1_resp.headers.get("Content-Type") or "").lower()
+                        ):
+                            self.api_prefix = ""
+                            self.reachable = True
+                            self._ready_event.set()
+                            self.last_error = None
+                        else:
+                            self.reachable = False
+                            self.last_error = f"OpenCode did not return JSON at /api/info or /session (HTTP {v1_resp.status})"
+
+                # 2. Load most recent session if connected and not yet attached
+                if self.reachable and not self.active_session_id:
+                    async with session.get(f"{self.api_base}/session") as s_resp:
+                        if (
+                            s_resp.status == 200
+                            and "application/json" in (s_resp.headers.get("Content-Type") or "").lower()
+                        ):
+                            data = await s_resp.json()
+                            if isinstance(data, list) and data:
+                                sessions = sorted(
+                                    [s for s in data if isinstance(s, dict) and s.get("id")],
+                                    key=lambda s: (s.get("time") or {}).get("updated", 0)
+                                    if isinstance(s.get("time"), dict)
+                                    else 0,
+                                    reverse=True,
+                                )
+                                if sessions:
+                                    self.active_session_id = str(sessions[0]["id"])
+                                    await self._load_session_history(session, self.active_session_id)
+        except Exception as exc:
             self.reachable = False
             self.last_error = (
-                f"OpenCode server not reachable at {self.base_url}. "
+                f"OpenCode server not reachable at {self.base_url} ({type(exc).__name__}: {exc}). "
                 f"Start it with: opencode serve --hostname 127.0.0.1 --port {config.OPENCODE_PORT}"
             )
 
@@ -233,8 +279,8 @@ class OpenCodeProvider(BaseProvider):
         self, session: aiohttp.ClientSession, session_id: str
     ) -> None:
         try:
-            async with session.get(f"{self.base_url}/session/{session_id}/message") as resp:
-                if resp.status != 200:
+            async with session.get(f"{self.api_base}/session/{session_id}/message") as resp:
+                if resp.status != 200 or "application/json" not in (resp.headers.get("Content-Type") or "").lower():
                     return
                 data = await resp.json()
                 if not isinstance(data, list):
@@ -252,8 +298,8 @@ class OpenCodeProvider(BaseProvider):
         if self.active_session_id:
             return self.active_session_id
         # Check existing sessions first
-        async with session.get(f"{self.base_url}/session") as resp:
-            if resp.status == 200:
+        async with session.get(f"{self.api_base}/session") as resp:
+            if resp.status == 200 and "application/json" in (resp.headers.get("Content-Type") or "").lower():
                 data = await resp.json()
                 if isinstance(data, list) and data:
                     first = next((s for s in data if isinstance(s, dict) and s.get("id")), None)
@@ -261,7 +307,7 @@ class OpenCodeProvider(BaseProvider):
                         self.active_session_id = str(first["id"])
                         return self.active_session_id
         # Create a new session
-        async with session.post(f"{self.base_url}/session", json={}) as resp:
+        async with session.post(f"{self.api_base}/session", json={}) as resp:
             if resp.status not in (200, 201):
                 raise RuntimeError(f"Failed to create OpenCode session (HTTP {resp.status})")
             created = await resp.json()
@@ -287,51 +333,49 @@ class OpenCodeProvider(BaseProvider):
             raise ValueError(f"Prompt exceeds maximum length ({config.MAX_PROMPT_LENGTH} chars)")
 
         timeout = aiohttp.ClientTimeout(total=15.0)
-        async with aiohttp.ClientSession(timeout=timeout, auth=self._auth()) as session:
+        async with aiohttp.ClientSession(
+            timeout=timeout, auth=self._auth(), headers=self._json_headers()
+        ) as session:
             try:
                 sid = await self._ensure_session(session)
             except aiohttp.ClientError as exc:
                 raise ConnectionError(f"OpenCode server not reachable: {exc}") from exc
 
             payload = {"parts": [{"type": "text", "text": text}]}
-            # Prefer async prompt endpoint (204 No Content) so HTTP returns immediately
-            async with session.post(
-                f"{self.base_url}/session/{sid}/prompt_async", json=payload
-            ) as resp:
-                if resp.status in (200, 201, 202, 204):
-                    self.agent_status = "RUNNING"
-                    user_msg = {
-                        "conversation_id": sid,
-                        "step_index": f"local_{int(datetime.now().timestamp() * 1000)}",
-                        "type": "USER_INPUT",
-                        "status": "DONE",
-                        "created_at": datetime.now().isoformat(timespec="seconds"),
-                        "text": text,
-                        "tools": [],
-                    }
-                    self._upsert_message(user_msg)
-                    await self.emit({"event": "message", "data": user_msg})
-                    await self.emit({"event": "status", "status": "RUNNING"})
-                    return {"ok": True, "session_id": sid, "submitted_via": "opencode_prompt_async"}
-
-                # Fallback for versions exposing /message
-                if resp.status == 404:
-                    async with session.post(
-                        f"{self.base_url}/session/{sid}/message", json=payload
-                    ) as resp2:
-                        if resp2.status in (200, 201, 202, 204):
-                            return {"ok": True, "session_id": sid, "submitted_via": "opencode_message"}
-                        err_txt = await resp2.text()
-                        raise RuntimeError(f"OpenCode /message failed ({resp2.status}): {err_txt[:200]}")
-
-                err_txt = await resp.text()
-                raise RuntimeError(f"OpenCode /prompt_async failed ({resp.status}): {err_txt[:200]}")
+            endpoints = [
+                (f"{self.api_base}/session/{sid}/prompt_async", "opencode_prompt_async"),
+                (f"{self.api_base}/session/{sid}/prompt", "opencode_prompt"),
+                (f"{self.api_base}/session/{sid}/message", "opencode_message"),
+            ]
+            last_err = "Failed to send prompt to OpenCode"
+            for url, via in endpoints:
+                async with session.post(url, json=payload) as resp:
+                    if resp.status in (200, 201, 202, 204):
+                        self.agent_status = "RUNNING"
+                        user_msg = {
+                            "conversation_id": sid,
+                            "step_index": f"local_{int(datetime.now().timestamp() * 1000)}",
+                            "type": "USER_INPUT",
+                            "status": "DONE",
+                            "created_at": datetime.now().isoformat(timespec="seconds"),
+                            "text": text,
+                            "tools": [],
+                        }
+                        self._upsert_message(user_msg)
+                        await self.emit({"event": "message", "data": user_msg})
+                        await self.emit({"event": "status", "status": "RUNNING"})
+                        return {"ok": True, "session_id": sid, "submitted_via": via}
+                    if resp.status == 404:
+                        continue
+                    err_txt = await resp.text()
+                    last_err = f"OpenCode {url} failed ({resp.status}): {err_txt[:200]}"
+                    break
+            raise RuntimeError(last_err)
 
     async def click_action(
         self, label: str, index: int = 0, action_id: str | None = None
     ) -> dict[str, Any]:
         if not action_id or ":" not in action_id:
-            # Map from cached actions by index/label
             cached = self._build_action_buttons()
             chosen = next(
                 (a for a in cached if a["label"].lower() == label.lower()), None
@@ -343,15 +387,16 @@ class OpenCodeProvider(BaseProvider):
         perm_id, reply_val = action_id.split(":", 1)
         sid = self.active_session_id
         timeout = aiohttp.ClientTimeout(total=10.0)
-        async with aiohttp.ClientSession(timeout=timeout, auth=self._auth()) as session:
-            # Try standard OpenCode permission reply endpoints
+        async with aiohttp.ClientSession(
+            timeout=timeout, auth=self._auth(), headers=self._json_headers()
+        ) as session:
             endpoints = []
             if sid:
                 endpoints.append(
-                    (f"{self.base_url}/session/{sid}/permissions/{perm_id}", {"response": reply_val})
+                    (f"{self.api_base}/session/{sid}/permissions/{perm_id}", {"response": reply_val})
                 )
             endpoints.append(
-                (f"{self.base_url}/permission/{perm_id}/reply", {"reply": reply_val})
+                (f"{self.api_base}/permission/{perm_id}/reply", {"reply": reply_val})
             )
             last_err = "Failed to send permission reply"
             for url, body in endpoints:
@@ -477,23 +522,30 @@ class OpenCodeProvider(BaseProvider):
             try:
                 timeout = aiohttp.ClientTimeout(total=None, sock_connect=5.0, sock_read=None)
                 async with aiohttp.ClientSession(timeout=timeout, auth=self._auth()) as session:
-                    async with session.get(
-                        f"{self.base_url}/event",
-                        headers={"Accept": "text/event-stream"},
-                    ) as resp:
-                        if resp.status != 200:
-                            await asyncio.sleep(3.0)
-                            continue
-                        data_buf: list[str] = []
-                        async for raw_line in resp.content:
-                            if self._stop_event.is_set():
-                                break
-                            line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
-                            if line.startswith("data:"):
-                                data_buf.append(line[5:].lstrip())
-                            elif line == "" and data_buf:
-                                await self._handle_sse_event("\n".join(data_buf))
-                                data_buf.clear()
+                    sse_urls = [f"{self.api_base}/event", f"{self.base_url}/global/event", f"{self.base_url}/event"]
+                    connected = False
+                    for sse_url in sse_urls:
+                        async with session.get(
+                            sse_url,
+                            headers={"Accept": "text/event-stream"},
+                        ) as resp:
+                            ctype = (resp.headers.get("Content-Type") or "").lower()
+                            if resp.status != 200 or "text/event-stream" not in ctype:
+                                continue
+                            connected = True
+                            data_buf: list[str] = []
+                            async for raw_line in resp.content:
+                                if self._stop_event.is_set():
+                                    break
+                                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                                if line.startswith("data:"):
+                                    data_buf.append(line[5:].lstrip())
+                                elif line == "" and data_buf:
+                                    await self._handle_sse_event("\n".join(data_buf))
+                                    data_buf.clear()
+                            break
+                    if not connected:
+                        await asyncio.sleep(3.0)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
