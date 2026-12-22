@@ -128,6 +128,8 @@ class OpenCodeProvider(BaseProvider):
         self.available_models: list[dict[str, str]] = []
         self.available_projects: list[dict[str, str]] = []
         self.recent_messages: list[dict[str, Any]] = []
+        self._stream_buffers: dict[str, str] = {}
+        self._stream_tools: dict[str, list[str]] = {}
         self._pending_permissions: dict[str, dict[str, Any]] = {}
         self._health_task: asyncio.Task[None] | None = None
         self._sse_task: asyncio.Task[None] | None = None
@@ -582,18 +584,23 @@ class OpenCodeProvider(BaseProvider):
             action_id = str(chosen["action_id"])
 
         perm_id, reply_val = action_id.split(":", 1)
-        sid = self.active_session_id
+        perm_obj = self._pending_permissions.get(perm_id) or {}
+        sid = str(perm_obj.get("sessionID") or self.active_session_id or "")
         timeout = aiohttp.ClientTimeout(total=10.0)
         async with aiohttp.ClientSession(
             timeout=timeout, auth=self._auth(), headers=self._json_headers()
         ) as session:
-            endpoints = []
+            endpoints: list[tuple[str, dict[str, Any]]] = []
             if sid:
+                # OpenCode v2 primary endpoint
+                endpoints.append(
+                    (f"{self.api_base}/session/{sid}/permission/{perm_id}/reply", {"decision": reply_val})
+                )
                 endpoints.append(
                     (f"{self.api_base}/session/{sid}/permissions/{perm_id}", {"response": reply_val})
                 )
             endpoints.append(
-                (f"{self.api_base}/permission/{perm_id}/reply", {"reply": reply_val})
+                (f"{self.api_base}/permission/{perm_id}/reply", {"decision": reply_val, "reply": reply_val})
             )
             last_err = "Failed to send permission reply"
             for url, body in endpoints:
@@ -621,20 +628,18 @@ class OpenCodeProvider(BaseProvider):
         etype = str(evt.get("type") or "")
         props = evt.get("properties") if isinstance(evt.get("properties"), dict) else evt
 
-        if etype == "session.status":
-            st = props.get("status")
-            st_type = str(st.get("type") if isinstance(st, dict) else st or "").lower()
-            new_status = "RUNNING" if st_type in {"busy", "running", "retry"} else "IDLE"
-            if new_status != self.agent_status:
-                self.agent_status = new_status
-                await self.emit({"event": "status", "status": new_status})
-        elif etype == "session.idle":
+        # --- OpenCode v2 execution lifecycle ---
+        if etype == "session.execution.started":
+            if self.agent_status != "RUNNING":
+                self.agent_status = "RUNNING"
+                await self.emit({"event": "status", "status": "RUNNING"})
+        elif etype in {"session.execution.succeeded", "session.execution.interrupted", "session.idle"}:
             if self.agent_status != "IDLE":
                 self.agent_status = "IDLE"
                 await self.emit({"event": "status", "status": "IDLE"})
-        elif etype == "session.error":
+        elif etype in {"session.execution.failed", "session.error"}:
             self.agent_status = "ERROR"
-            err_msg = str(props.get("error") or "OpenCode session error")
+            err_msg = str(props.get("error") or props.get("message") or "OpenCode session error")
             msg = {
                 "conversation_id": self.active_session_id or "",
                 "step_index": f"err_{int(datetime.now().timestamp() * 1000)}",
@@ -647,6 +652,77 @@ class OpenCodeProvider(BaseProvider):
             self._upsert_message(msg)
             await self.emit({"event": "message", "data": msg})
             await self.emit({"event": "status", "status": "ERROR"})
+        elif etype == "session.status":
+            st = props.get("status")
+            st_type = str(st.get("type") if isinstance(st, dict) else st or "").lower()
+            new_status = "RUNNING" if st_type in {"busy", "running", "retry"} else "IDLE"
+            if new_status != self.agent_status:
+                self.agent_status = new_status
+                await self.emit({"event": "status", "status": new_status})
+
+        # --- OpenCode v2 streaming text & tools ---
+        elif etype in {"session.text.started", "session.text.delta", "session.text.ended"}:
+            sid = str(props.get("sessionID") or self.active_session_id or "")
+            if sid and not self.active_session_id:
+                self.active_session_id = sid
+            block_id = str(
+                props.get("messageID")
+                or props.get("stepID")
+                or props.get("id")
+                or f"stream_{sid}"
+            )
+            if etype == "session.text.started":
+                self._stream_buffers.setdefault(block_id, "")
+            elif etype == "session.text.delta":
+                delta = str(props.get("text") or props.get("delta") or "")
+                if delta:
+                    self._stream_buffers[block_id] = self._stream_buffers.get(block_id, "") + delta
+                    norm = {
+                        "conversation_id": sid,
+                        "step_index": block_id,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "RUNNING",
+                        "created_at": datetime.now().isoformat(timespec="seconds"),
+                        "text": self._stream_buffers[block_id],
+                        "tools": list(self._stream_tools.get(block_id, [])),
+                    }
+                    self._upsert_message(norm)
+                    await self.emit({"event": "message", "data": norm})
+            elif etype == "session.text.ended":
+                final_text = str(props.get("text") or self._stream_buffers.get(block_id) or "").strip()
+                if final_text:
+                    norm = {
+                        "conversation_id": sid,
+                        "step_index": block_id,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "created_at": datetime.now().isoformat(timespec="seconds"),
+                        "text": final_text,
+                        "tools": list(self._stream_tools.get(block_id, [])),
+                    }
+                    self._upsert_message(norm)
+                    await self.emit({"event": "message", "data": norm})
+        elif etype == "session.tool.called":
+            sid = str(props.get("sessionID") or self.active_session_id or "")
+            block_id = str(props.get("messageID") or props.get("stepID") or f"stream_{sid}")
+            tname = str(props.get("tool") or props.get("name") or "tool")
+            tlist = self._stream_tools.setdefault(block_id, [])
+            if tname not in tlist:
+                tlist.append(tname)
+            cur_text = self._stream_buffers.get(block_id) or f"[Running tools: {', '.join(tlist)}]"
+            norm = {
+                "conversation_id": sid,
+                "step_index": block_id,
+                "type": "PLANNER_RESPONSE",
+                "status": "RUNNING",
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "text": cur_text,
+                "tools": list(tlist),
+            }
+            self._upsert_message(norm)
+            await self.emit({"event": "message", "data": norm})
+
+        # --- Message object updates (v1 & v2) ---
         elif etype in {"message.updated", "message.part.updated"}:
             sid = str(
                 props.get("sessionID")
@@ -678,13 +754,15 @@ class OpenCodeProvider(BaseProvider):
                 if norm:
                     self._upsert_message(norm)
                     await self.emit({"event": "message", "data": norm})
-        elif etype in {"permission.updated", "permission.asked"}:
-            perm_id = str(props.get("id") or "")
+
+        # --- Permission requests (v1 & v2) ---
+        elif etype in {"permission.updated", "permission.asked", "session.permission.asked"}:
+            perm_id = str(props.get("requestID") or props.get("id") or "")
             if perm_id:
                 self._pending_permissions[perm_id] = props
                 await self.emit({"event": "actions", "actions": self._build_action_buttons()})
-        elif etype == "permission.replied":
-            perm_id = str(props.get("permissionID") or props.get("id") or "")
+        elif etype in {"permission.replied", "session.permission.replied"}:
+            perm_id = str(props.get("requestID") or props.get("permissionID") or props.get("id") or "")
             if perm_id and perm_id in self._pending_permissions:
                 self._pending_permissions.pop(perm_id, None)
                 await self.emit({"event": "actions", "actions": self._build_action_buttons()})
