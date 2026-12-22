@@ -1,0 +1,60 @@
+"""Base provider interface for remote-controlled coding agents."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any, Awaitable, Callable
+
+EventCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+
+class BaseProvider(ABC):
+    """Common interface implemented by Antigravity, OpenCode, and future adapters."""
+
+    id: str = ""
+    display_name: str = ""
+    badge_prefix: str = "LINK"
+
+    def __init__(self, on_event: EventCallback) -> None:
+        self._on_event = on_event
+
+    async def emit(self, payload: dict[str, Any]) -> None:
+        await self._on_event(self.id, payload)
+
+    @abstractmethod
+    async def start(self) -> None:
+        """Start background watchers / SSE streams."""
+
+    @abstractmethod
+    async def stop(self) -> None:
+        """Stop background tasks cleanly."""
+
+    @abstractmethod
+    def snapshot(self) -> dict[str, Any]:
+        """Return {status, conversation_id, messages}."""
+
+    @abstractmethod
+    def public_health(self) -> dict[str, Any]:
+        """Return {reachable, ready, prefix, error, ...}."""
+
+    @abstractmethod
+    async def refresh_health(self) -> dict[str, Any]:
+        """Actively probe backend connectivity and return public_health."""
+
+    @abstractmethod
+    async def send_prompt(self, prompt_text: str) -> dict[str, Any]:
+        """Send a prompt to the active session."""
+
+    @abstractmethod
+    def get_cached_actions(self) -> list[dict[str, Any]]:
+        """Return currently cached pending approval actions."""
+
+    @abstractmethod
+    async def refresh_actions(self) -> list[dict[str, Any]]:
+        """Actively refresh pending approval actions."""
+
+    @abstractmethod
+    async def click_action(
+        self, label: str, index: int = 0, action_id: str | None = None
+    ) -> dict[str, Any]:
+        """Approve or reject a pending action."""

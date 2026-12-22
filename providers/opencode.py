@@ -1,0 +1,518 @@
+"""OpenCode provider adapter (strictly localhost 127.0.0.1:4096 REST + SSE).
+
+Connects to a locally running `opencode serve --hostname 127.0.0.1 --port 4096`
+instance. Supports live SSE event streaming (/event), session discovery/creation,
+asynchronous prompt dispatch (/session/{id}/prompt_async), and interactive
+permission replies (Allow once / Allow always / Reject).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime
+from typing import Any
+
+import aiohttp
+
+import config
+from providers.base import BaseProvider, EventCallback
+
+logger = logging.getLogger("antigravity_remote.provider.opencode")
+
+
+def _extract_message_text(parts: Any) -> tuple[str, list[str]]:
+    """Extract display text and tool names from OpenCode message parts."""
+    if not isinstance(parts, list):
+        return "", []
+    text_chunks: list[str] = []
+    tools: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        ptype = str(part.get("type") or "").lower()
+        if ptype == "text":
+            t = str(part.get("text") or "").strip()
+            if t:
+                text_chunks.append(t)
+        elif ptype in {"tool", "tool-invocation", "tool_use", "tool-call"}:
+            name = (
+                part.get("tool")
+                or part.get("name")
+                or (part.get("state") or {}).get("title")
+                or "tool"
+            )
+            tools.append(str(name))
+    return "\n".join(text_chunks).strip(), tools
+
+
+def _normalize_opencode_message(raw: dict[str, Any], session_id: str) -> dict[str, Any] | None:
+    """Convert an OpenCode message object ({info, parts} or flat dict) to UI format."""
+    info = raw.get("info") if isinstance(raw.get("info"), dict) else raw
+    parts = raw.get("parts") if isinstance(raw.get("parts"), list) else []
+
+    role = str(info.get("role") or raw.get("role") or "").lower()
+    msg_id = str(info.get("id") or raw.get("id") or "")
+    error_obj = info.get("error") or raw.get("error")
+
+    text, tools = _extract_message_text(parts)
+    if not text and isinstance(raw.get("text"), str):
+        text = raw["text"].strip()
+    if not text and isinstance(raw.get("content"), str):
+        text = raw["content"].strip()
+
+    if error_obj:
+        rec_type = "ERROR_MESSAGE"
+        if isinstance(error_obj, dict):
+            text = str(error_obj.get("message") or error_obj.get("data") or error_obj)
+        else:
+            text = str(error_obj)
+    elif role == "user":
+        rec_type = "USER_INPUT"
+    else:
+        rec_type = "PLANNER_RESPONSE"
+
+    if not text and tools:
+        text = f"[Running tools: {', '.join(tools)}]"
+    if not text:
+        return None
+
+    created_raw = (info.get("time") or {}).get("created") if isinstance(info.get("time"), dict) else None
+    created_at = ""
+    if isinstance(created_raw, (int, float)) and created_raw > 0:
+        ts = created_raw / 1000.0 if created_raw > 1e12 else float(created_raw)
+        created_at = datetime.fromtimestamp(ts).isoformat(timespec="seconds")
+    elif isinstance(info.get("created_at"), str):
+        created_at = info["created_at"]
+
+    return {
+        "conversation_id": session_id,
+        "step_index": msg_id or None,
+        "type": rec_type,
+        "status": "DONE",
+        "created_at": created_at,
+        "text": text,
+        "tools": tools,
+    }
+
+
+class OpenCodeProvider(BaseProvider):
+    id = "opencode"
+    display_name = "OpenCode (127.0.0.1)"
+    badge_prefix = "OC"
+
+    def __init__(self, on_event: EventCallback, base_url: str | None = None) -> None:
+        super().__init__(on_event)
+        config.assert_localhost_only()
+        self.base_url = (
+            base_url.rstrip("/")
+            if base_url
+            else f"http://{config.OPENCODE_HOST}:{config.OPENCODE_PORT}"
+        )
+        self.reachable: bool = False
+        self.last_error: str | None = "Not checked yet"
+        self.agent_status: str = "IDLE"
+        self.active_session_id: str | None = None
+        self.recent_messages: list[dict[str, Any]] = []
+        self._pending_permissions: dict[str, dict[str, Any]] = {}
+        self._health_task: asyncio.Task[None] | None = None
+        self._sse_task: asyncio.Task[None] | None = None
+        self._stop_event = asyncio.Event()
+        self._ready_event = asyncio.Event()
+
+    def _auth(self) -> aiohttp.BasicAuth | None:
+        if config.OPENCODE_PASSWORD:
+            return aiohttp.BasicAuth(
+                config.OPENCODE_USERNAME or "opencode", config.OPENCODE_PASSWORD
+            )
+        return None
+
+    def public_health(self) -> dict[str, Any]:
+        return {
+            "prefix": self.badge_prefix,
+            "reachable": self.reachable,
+            "ready": self.reachable,
+            "target_title": f"OpenCode ({self.active_session_id[:8]})"
+            if self.active_session_id
+            else "OpenCode",
+            "input_selector": self.base_url,
+            "error": self.last_error,
+        }
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "status": self.agent_status,
+            "conversation_id": self.active_session_id,
+            "messages": list(self.recent_messages),
+        }
+
+    def _upsert_message(self, msg: dict[str, Any]) -> None:
+        key = msg.get("step_index")
+        if key:
+            for idx in range(len(self.recent_messages) - 1, -1, -1):
+                if (
+                    self.recent_messages[idx].get("step_index") == key
+                    and self.recent_messages[idx].get("type") == msg.get("type")
+                ):
+                    self.recent_messages[idx] = msg
+                    return
+        self.recent_messages.append(msg)
+        if len(self.recent_messages) > config.RECENT_HISTORY_LIMIT:
+            self.recent_messages = self.recent_messages[-config.RECENT_HISTORY_LIMIT :]
+
+    def _build_action_buttons(self) -> list[dict[str, Any]]:
+        actions: list[dict[str, Any]] = []
+        for perm_id, perm in self._pending_permissions.items():
+            title = str(perm.get("title") or perm.get("permission") or "Permission required")
+            patterns = perm.get("patterns") or perm.get("pattern") or ""
+            if isinstance(patterns, list):
+                patterns = ", ".join(str(x) for x in patterns)
+            ctx = f"{title}: {patterns}".strip(": ")[:280]
+            for label, kind, reply_val in (
+                ("Allow once", "approve", "once"),
+                ("Allow always", "approve", "always"),
+                ("Reject", "reject", "reject"),
+            ):
+                actions.append(
+                    {
+                        "index": len(actions),
+                        "label": label,
+                        "kind": kind,
+                        "context": ctx,
+                        "action_id": f"{perm_id}:{reply_val}",
+                    }
+                )
+        return actions
+
+    def get_cached_actions(self) -> list[dict[str, Any]]:
+        return self._build_action_buttons()
+
+    async def refresh_actions(self) -> list[dict[str, Any]]:
+        return self._build_action_buttons()
+
+    async def refresh_health(self) -> dict[str, Any]:
+        prev = self.public_health()
+        timeout = aiohttp.ClientTimeout(total=3.0)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout, auth=self._auth()) as session:
+                async with session.get(f"{self.base_url}/session") as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        self.reachable = True
+                        self._ready_event.set()
+                        self.last_error = None
+                        if isinstance(data, list) and data:
+                            # Pick most recently updated session if none attached
+                            sessions = sorted(
+                                [s for s in data if isinstance(s, dict) and s.get("id")],
+                                key=lambda s: (s.get("time") or {}).get("updated", 0)
+                                if isinstance(s.get("time"), dict)
+                                else 0,
+                                reverse=True,
+                            )
+                            if sessions and not self.active_session_id:
+                                self.active_session_id = str(sessions[0]["id"])
+                                await self._load_session_history(session, self.active_session_id)
+                    else:
+                        self.reachable = False
+                        self.last_error = f"OpenCode returned HTTP {resp.status}"
+        except Exception:
+            self.reachable = False
+            self.last_error = (
+                f"OpenCode server not reachable at {self.base_url}. "
+                f"Start it with: opencode serve --hostname 127.0.0.1 --port {config.OPENCODE_PORT}"
+            )
+
+        curr = self.public_health()
+        if curr != prev:
+            await self.emit({"event": "cdp_status", "cdp": curr})
+        return curr
+
+    async def _load_session_history(
+        self, session: aiohttp.ClientSession, session_id: str
+    ) -> None:
+        try:
+            async with session.get(f"{self.base_url}/session/{session_id}/message") as resp:
+                if resp.status != 200:
+                    return
+                data = await resp.json()
+                if not isinstance(data, list):
+                    return
+                self.recent_messages = []
+                for item in data[-config.RECENT_HISTORY_LIMIT :]:
+                    if isinstance(item, dict):
+                        norm = _normalize_opencode_message(item, session_id)
+                        if norm:
+                            self._upsert_message(norm)
+        except Exception as exc:
+            logger.debug("Failed to load OpenCode history: %s", exc)
+
+    async def _ensure_session(self, session: aiohttp.ClientSession) -> str:
+        if self.active_session_id:
+            return self.active_session_id
+        # Check existing sessions first
+        async with session.get(f"{self.base_url}/session") as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                if isinstance(data, list) and data:
+                    first = next((s for s in data if isinstance(s, dict) and s.get("id")), None)
+                    if first:
+                        self.active_session_id = str(first["id"])
+                        return self.active_session_id
+        # Create a new session
+        async with session.post(f"{self.base_url}/session", json={}) as resp:
+            if resp.status not in (200, 201):
+                raise RuntimeError(f"Failed to create OpenCode session (HTTP {resp.status})")
+            created = await resp.json()
+            sid = str(created.get("id") or "")
+            if not sid:
+                raise RuntimeError("OpenCode did not return a session ID")
+            self.active_session_id = sid
+            await self.emit(
+                {
+                    "event": "conversation_switched",
+                    "conversation_id": sid,
+                    "status": self.agent_status,
+                    "messages": list(self.recent_messages),
+                }
+            )
+            return sid
+
+    async def send_prompt(self, prompt_text: str) -> dict[str, Any]:
+        text = prompt_text.strip()
+        if not text:
+            raise ValueError("Prompt text cannot be empty")
+        if len(text) > config.MAX_PROMPT_LENGTH:
+            raise ValueError(f"Prompt exceeds maximum length ({config.MAX_PROMPT_LENGTH} chars)")
+
+        timeout = aiohttp.ClientTimeout(total=15.0)
+        async with aiohttp.ClientSession(timeout=timeout, auth=self._auth()) as session:
+            try:
+                sid = await self._ensure_session(session)
+            except aiohttp.ClientError as exc:
+                raise ConnectionError(f"OpenCode server not reachable: {exc}") from exc
+
+            payload = {"parts": [{"type": "text", "text": text}]}
+            # Prefer async prompt endpoint (204 No Content) so HTTP returns immediately
+            async with session.post(
+                f"{self.base_url}/session/{sid}/prompt_async", json=payload
+            ) as resp:
+                if resp.status in (200, 201, 202, 204):
+                    self.agent_status = "RUNNING"
+                    user_msg = {
+                        "conversation_id": sid,
+                        "step_index": f"local_{int(datetime.now().timestamp() * 1000)}",
+                        "type": "USER_INPUT",
+                        "status": "DONE",
+                        "created_at": datetime.now().isoformat(timespec="seconds"),
+                        "text": text,
+                        "tools": [],
+                    }
+                    self._upsert_message(user_msg)
+                    await self.emit({"event": "message", "data": user_msg})
+                    await self.emit({"event": "status", "status": "RUNNING"})
+                    return {"ok": True, "session_id": sid, "submitted_via": "opencode_prompt_async"}
+
+                # Fallback for versions exposing /message
+                if resp.status == 404:
+                    async with session.post(
+                        f"{self.base_url}/session/{sid}/message", json=payload
+                    ) as resp2:
+                        if resp2.status in (200, 201, 202, 204):
+                            return {"ok": True, "session_id": sid, "submitted_via": "opencode_message"}
+                        err_txt = await resp2.text()
+                        raise RuntimeError(f"OpenCode /message failed ({resp2.status}): {err_txt[:200]}")
+
+                err_txt = await resp.text()
+                raise RuntimeError(f"OpenCode /prompt_async failed ({resp.status}): {err_txt[:200]}")
+
+    async def click_action(
+        self, label: str, index: int = 0, action_id: str | None = None
+    ) -> dict[str, Any]:
+        if not action_id or ":" not in action_id:
+            # Map from cached actions by index/label
+            cached = self._build_action_buttons()
+            chosen = next(
+                (a for a in cached if a["label"].lower() == label.lower()), None
+            )
+            if not chosen:
+                raise RuntimeError("Permission prompt is no longer active")
+            action_id = str(chosen["action_id"])
+
+        perm_id, reply_val = action_id.split(":", 1)
+        sid = self.active_session_id
+        timeout = aiohttp.ClientTimeout(total=10.0)
+        async with aiohttp.ClientSession(timeout=timeout, auth=self._auth()) as session:
+            # Try standard OpenCode permission reply endpoints
+            endpoints = []
+            if sid:
+                endpoints.append(
+                    (f"{self.base_url}/session/{sid}/permissions/{perm_id}", {"response": reply_val})
+                )
+            endpoints.append(
+                (f"{self.base_url}/permission/{perm_id}/reply", {"reply": reply_val})
+            )
+            last_err = "Failed to send permission reply"
+            for url, body in endpoints:
+                try:
+                    async with session.post(url, json=body) as resp:
+                        if resp.status in (200, 201, 204):
+                            self._pending_permissions.pop(perm_id, None)
+                            await self.emit(
+                                {"event": "actions", "actions": self._build_action_buttons()}
+                            )
+                            return {"ok": True, "clicked": label, "reply": reply_val}
+                        last_err = f"HTTP {resp.status}: {(await resp.text())[:150]}"
+                except Exception as exc:
+                    last_err = str(exc)
+            raise RuntimeError(last_err)
+
+    async def _handle_sse_event(self, raw_data: str) -> None:
+        try:
+            evt = json.loads(raw_data)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(evt, dict):
+            return
+
+        etype = str(evt.get("type") or "")
+        props = evt.get("properties") if isinstance(evt.get("properties"), dict) else evt
+
+        if etype == "session.status":
+            st = props.get("status")
+            st_type = str(st.get("type") if isinstance(st, dict) else st or "").lower()
+            new_status = "RUNNING" if st_type in {"busy", "running", "retry"} else "IDLE"
+            if new_status != self.agent_status:
+                self.agent_status = new_status
+                await self.emit({"event": "status", "status": new_status})
+        elif etype == "session.idle":
+            if self.agent_status != "IDLE":
+                self.agent_status = "IDLE"
+                await self.emit({"event": "status", "status": "IDLE"})
+        elif etype == "session.error":
+            self.agent_status = "ERROR"
+            err_msg = str(props.get("error") or "OpenCode session error")
+            msg = {
+                "conversation_id": self.active_session_id or "",
+                "step_index": f"err_{int(datetime.now().timestamp() * 1000)}",
+                "type": "ERROR_MESSAGE",
+                "status": "ERROR",
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "text": err_msg,
+                "tools": [],
+            }
+            self._upsert_message(msg)
+            await self.emit({"event": "message", "data": msg})
+            await self.emit({"event": "status", "status": "ERROR"})
+        elif etype in {"message.updated", "message.part.updated"}:
+            sid = str(
+                props.get("sessionID")
+                or (props.get("info") or {}).get("sessionID")
+                or (props.get("part") or {}).get("sessionID")
+                or self.active_session_id
+                or ""
+            )
+            if sid and not self.active_session_id:
+                self.active_session_id = sid
+            if etype == "message.part.updated" and isinstance(props.get("part"), dict):
+                part = props["part"]
+                msg_id = str(part.get("messageID") or part.get("id") or "")
+                text, tools = _extract_message_text([part])
+                if text or tools:
+                    norm = {
+                        "conversation_id": sid,
+                        "step_index": msg_id or None,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "RUNNING",
+                        "created_at": datetime.now().isoformat(timespec="seconds"),
+                        "text": text or f"[Running tools: {', '.join(tools)}]",
+                        "tools": tools,
+                    }
+                    self._upsert_message(norm)
+                    await self.emit({"event": "message", "data": norm})
+            else:
+                norm = _normalize_opencode_message(props, sid)
+                if norm:
+                    self._upsert_message(norm)
+                    await self.emit({"event": "message", "data": norm})
+        elif etype in {"permission.updated", "permission.asked"}:
+            perm_id = str(props.get("id") or "")
+            if perm_id:
+                self._pending_permissions[perm_id] = props
+                await self.emit({"event": "actions", "actions": self._build_action_buttons()})
+        elif etype == "permission.replied":
+            perm_id = str(props.get("permissionID") or props.get("id") or "")
+            if perm_id and perm_id in self._pending_permissions:
+                self._pending_permissions.pop(perm_id, None)
+                await self.emit({"event": "actions", "actions": self._build_action_buttons()})
+
+    async def _health_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                await self.refresh_health()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _sse_loop(self) -> None:
+        while not self._stop_event.is_set():
+            if not self.reachable:
+                self._ready_event.clear()
+                wait_ready = asyncio.create_task(self._ready_event.wait())
+                wait_stop = asyncio.create_task(self._stop_event.wait())
+                done, pending = await asyncio.wait(
+                    {wait_ready, wait_stop}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for p in pending:
+                    p.cancel()
+                if self._stop_event.is_set():
+                    break
+                continue
+            try:
+                timeout = aiohttp.ClientTimeout(total=None, sock_connect=5.0, sock_read=None)
+                async with aiohttp.ClientSession(timeout=timeout, auth=self._auth()) as session:
+                    async with session.get(
+                        f"{self.base_url}/event",
+                        headers={"Accept": "text/event-stream"},
+                    ) as resp:
+                        if resp.status != 200:
+                            await asyncio.sleep(3.0)
+                            continue
+                        data_buf: list[str] = []
+                        async for raw_line in resp.content:
+                            if self._stop_event.is_set():
+                                break
+                            line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                            if line.startswith("data:"):
+                                data_buf.append(line[5:].lstrip())
+                            elif line == "" and data_buf:
+                                await self._handle_sse_event("\n".join(data_buf))
+                                data_buf.clear()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("OpenCode SSE reconnect: %s", exc)
+                await asyncio.sleep(3.0)
+
+    async def start(self) -> None:
+        self._stop_event.clear()
+        self._health_task = asyncio.create_task(self._health_loop(), name="opencode-health")
+        self._sse_task = asyncio.create_task(self._sse_loop(), name="opencode-sse")
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        for task in (self._health_task, self._sse_task):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._health_task = None
+        self._sse_task = None

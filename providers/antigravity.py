@@ -1,0 +1,127 @@
+"""Antigravity IDE provider (TranscriptWatcher + local CDP 127.0.0.1:9222)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import cdp_injector
+import config
+from providers.base import BaseProvider, EventCallback
+from transcript_watcher import TranscriptWatcher
+
+logger = logging.getLogger("antigravity_remote.provider.antigravity")
+
+
+class AntigravityProvider(BaseProvider):
+    id = "antigravity"
+    display_name = "Antigravity IDE"
+    badge_prefix = "CDP"
+
+    def __init__(self, on_event: EventCallback) -> None:
+        super().__init__(on_event)
+        self.watcher = TranscriptWatcher(on_event=self.emit)
+        self.cdp_health: dict[str, Any] = {
+            "reachable": False,
+            "matched_input_selector": None,
+            "matched_submit_selector": None,
+            "error": "Not checked yet",
+        }
+        self.pending_actions: list[dict[str, Any]] = []
+        self._cdp_task: asyncio.Task[None] | None = None
+        self._action_task: asyncio.Task[None] | None = None
+
+    def public_health(self) -> dict[str, Any]:
+        return {
+            "prefix": self.badge_prefix,
+            "reachable": bool(self.cdp_health.get("reachable")),
+            "ready": bool(
+                self.cdp_health.get("reachable")
+                and self.cdp_health.get("matched_input_selector")
+            ),
+            "target_title": (self.cdp_health.get("matched_target") or {}).get("title"),
+            "input_selector": self.cdp_health.get("matched_input_selector"),
+            "error": self.cdp_health.get("error"),
+        }
+
+    async def refresh_health(self) -> dict[str, Any]:
+        prev = self.public_health()
+        self.cdp_health = await cdp_injector.check_cdp_health(timeout=2.5)
+        curr = self.public_health()
+        if curr != prev:
+            await self.emit({"event": "cdp_status", "cdp": curr})
+        return curr
+
+    async def refresh_actions(self) -> list[dict[str, Any]]:
+        if not self.cdp_health.get("reachable"):
+            new_actions: list[dict[str, Any]] = []
+        else:
+            try:
+                new_actions = await cdp_injector.get_pending_actions(timeout=2.5)
+            except Exception as exc:
+                logger.debug("Action scan error: %s", exc)
+                new_actions = []
+
+        if new_actions != self.pending_actions:
+            self.pending_actions = new_actions
+            await self.emit({"event": "actions", "actions": new_actions})
+        return self.pending_actions
+
+    def get_cached_actions(self) -> list[dict[str, Any]]:
+        return list(self.pending_actions)
+
+    async def _cdp_poll_loop(self) -> None:
+        while True:
+            try:
+                await self.refresh_health()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("CDP poll error: %s", exc)
+            await asyncio.sleep(config.CDP_STATUS_POLL_INTERVAL)
+
+    async def _action_poll_loop(self) -> None:
+        while True:
+            try:
+                await self.refresh_actions()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Action poll error: %s", exc)
+            await asyncio.sleep(config.ACTION_POLL_INTERVAL)
+
+    async def start(self) -> None:
+        await self.watcher.start()
+        self._cdp_task = asyncio.create_task(
+            self._cdp_poll_loop(), name="antigravity-cdp-poller"
+        )
+        self._action_task = asyncio.create_task(
+            self._action_poll_loop(), name="antigravity-action-poller"
+        )
+
+    async def stop(self) -> None:
+        for task in (self._cdp_task, self._action_task):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._cdp_task = None
+        self._action_task = None
+        await self.watcher.stop()
+
+    def snapshot(self) -> dict[str, Any]:
+        return self.watcher.snapshot()
+
+    async def send_prompt(self, prompt_text: str) -> dict[str, Any]:
+        return await cdp_injector.send_prompt(prompt_text)
+
+    async def click_action(
+        self, label: str, index: int = 0, action_id: str | None = None
+    ) -> dict[str, Any]:
+        res = await cdp_injector.click_action_button(label=label, index=index)
+        await asyncio.sleep(0.35)
+        await self.refresh_actions()
+        return res

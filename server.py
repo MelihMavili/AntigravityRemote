@@ -25,7 +25,7 @@ import cdp_injector
 import config
 import report_manager
 import window_capture
-from transcript_watcher import TranscriptWatcher
+from providers import AntigravityProvider, BaseProvider, OpenCodeProvider
 
 logger = logging.getLogger("antigravity_remote.server")
 
@@ -134,20 +134,52 @@ async def _is_local_port_open(port: int, timeout: float = 0.25) -> bool:
 
 
 class RemoteAppState:
-    """Shared state for connected WebSocket clients, watcher, CDP health, and pending actions."""
+    """Shared state managing WebSocket clients and active coding-agent provider."""
 
-    def __init__(self) -> None:
+    def __init__(self, opencode_base_url: str | None = None) -> None:
         self.clients: set[web.WebSocketResponse] = set()
-        self.watcher = TranscriptWatcher(on_event=self.broadcast)
-        self.cdp_health: dict[str, Any] = {
-            "reachable": False,
-            "matched_input_selector": None,
-            "matched_submit_selector": None,
-            "error": "Not checked yet",
+        self.providers: dict[str, BaseProvider] = {
+            "antigravity": AntigravityProvider(on_event=self.on_provider_event),
+            "opencode": OpenCodeProvider(
+                on_event=self.on_provider_event, base_url=opencode_base_url
+            ),
         }
-        self.pending_actions: list[dict[str, Any]] = []
-        self._cdp_task: asyncio.Task[None] | None = None
-        self._action_task: asyncio.Task[None] | None = None
+        default_p = os.environ.get("REMOTE_DEFAULT_PROVIDER", "antigravity").strip().lower()
+        self.active_provider_id: str = (
+            default_p if default_p in self.providers else "antigravity"
+        )
+
+    @property
+    def active_provider(self) -> BaseProvider:
+        return self.providers[self.active_provider_id]
+
+    def list_providers(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for pid, prov in self.providers.items():
+            h = prov.public_health()
+            out.append(
+                {
+                    "id": pid,
+                    "name": prov.display_name,
+                    "prefix": prov.badge_prefix,
+                    "active": pid == self.active_provider_id,
+                    "reachable": bool(h.get("reachable")),
+                    "ready": bool(h.get("ready")),
+                    "error": h.get("error"),
+                }
+            )
+        return out
+
+    def build_init_payload(self) -> dict[str, Any]:
+        prov = self.active_provider
+        snap = prov.snapshot()
+        snap["event"] = "init"
+        snap["provider"] = self.active_provider_id
+        snap["provider_name"] = prov.display_name
+        snap["providers"] = self.list_providers()
+        snap["cdp"] = prov.public_health()
+        snap["actions"] = prov.get_cached_actions()
+        return snap
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         if not self.clients:
@@ -162,91 +194,44 @@ class RemoteAppState:
         for ws in stale:
             self.clients.discard(ws)
 
-    def public_cdp_status(self) -> dict[str, Any]:
-        return {
-            "reachable": bool(self.cdp_health.get("reachable")),
-            "ready": bool(
-                self.cdp_health.get("reachable")
-                and self.cdp_health.get("matched_input_selector")
-            ),
-            "target_title": (self.cdp_health.get("matched_target") or {}).get("title"),
-            "input_selector": self.cdp_health.get("matched_input_selector"),
-            "error": self.cdp_health.get("error"),
-        }
+    async def on_provider_event(self, provider_id: str, payload: dict[str, Any]) -> None:
+        if payload.get("event") == "cdp_status":
+            await self.broadcast(
+                {
+                    "event": "providers",
+                    "active": self.active_provider_id,
+                    "providers": self.list_providers(),
+                }
+            )
+        if provider_id == self.active_provider_id:
+            await self.broadcast(payload)
 
-    async def refresh_cdp_health(self) -> dict[str, Any]:
-        prev_public = self.public_cdp_status()
-        self.cdp_health = await cdp_injector.check_cdp_health(timeout=2.5)
-        new_public = self.public_cdp_status()
-        if new_public != prev_public:
-            await self.broadcast({"event": "cdp_status", "cdp": new_public})
-        return new_public
-
-    async def refresh_pending_actions(self) -> list[dict[str, Any]]:
-        if not self.cdp_health.get("reachable"):
-            new_actions: list[dict[str, Any]] = []
-        else:
-            try:
-                new_actions = await cdp_injector.get_pending_actions(timeout=2.5)
-            except Exception as exc:
-                logger.debug("Action scan error: %s", exc)
-                new_actions = []
-
-        if new_actions != self.pending_actions:
-            self.pending_actions = new_actions
-            await self.broadcast({"event": "actions", "actions": new_actions})
-        return self.pending_actions
-
-    async def _cdp_poll_loop(self) -> None:
-        while True:
-            try:
-                await self.refresh_cdp_health()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.debug("CDP health poll error: %s", exc)
-            await asyncio.sleep(config.CDP_STATUS_POLL_INTERVAL)
-
-    async def _action_poll_loop(self) -> None:
-        while True:
-            try:
-                await self.refresh_pending_actions()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.debug("Action poll error: %s", exc)
-            await asyncio.sleep(config.ACTION_POLL_INTERVAL)
+    async def switch_provider(self, provider_id: str) -> dict[str, Any]:
+        if provider_id not in self.providers:
+            raise ValueError(f"Unknown provider: {provider_id!r}")
+        self.active_provider_id = provider_id
+        await self.active_provider.refresh_health()
+        init_payload = self.build_init_payload()
+        await self.broadcast(init_payload)
+        return init_payload
 
     async def start(self) -> None:
         report_manager.ensure_dirs()
-        await self.watcher.start()
-        self._cdp_task = asyncio.create_task(
-            self._cdp_poll_loop(), name="cdp-health-poller"
-        )
-        self._action_task = asyncio.create_task(
-            self._action_poll_loop(), name="cdp-action-poller"
-        )
+        for prov in self.providers.values():
+            await prov.start()
 
     async def stop(self) -> None:
-        for task in (self._cdp_task, self._action_task):
-            if task is not None:
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-        self._cdp_task = None
-        self._action_task = None
-        await self.watcher.stop()
+        for prov in self.providers.values():
+            await prov.stop()
         for ws in list(self.clients):
             await ws.close()
         self.clients.clear()
 
 
-def build_app() -> web.Application:
+def build_app(opencode_base_url: str | None = None) -> web.Application:
     config.assert_localhost_only()
     app = web.Application(middlewares=[security_headers_middleware])
-    state = RemoteAppState()
+    state = RemoteAppState(opencode_base_url=opencode_base_url)
     app["state"] = state
 
     async def on_startup(_app: web.Application) -> None:
@@ -277,20 +262,50 @@ def build_app() -> web.Application:
         )
 
     async def api_status(_request: web.Request) -> web.Response:
-        snap = state.watcher.snapshot()
+        prov = state.active_provider
+        snap = prov.snapshot()
         return web.json_response(
             {
+                "provider": state.active_provider_id,
+                "provider_name": prov.display_name,
+                "providers": state.list_providers(),
                 "agent_status": snap["status"],
                 "conversation_id": snap["conversation_id"],
-                "cdp": state.public_cdp_status(),
-                "pending_actions_count": len(state.pending_actions),
+                "cdp": prov.public_health(),
+                "pending_actions_count": len(prov.get_cached_actions()),
             }
         )
 
+    async def api_providers(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "ok": True,
+                "active": state.active_provider_id,
+                "providers": state.list_providers(),
+            }
+        )
+
+    async def api_switch_provider(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response(
+                {"ok": False, "error": "Invalid JSON request body"}, status=400
+            )
+        pid = str(body.get("provider") or "").strip().lower()
+        try:
+            init_payload = await state.switch_provider(pid)
+            logger.info("Switched active provider to: %s", pid)
+            return web.json_response({"ok": True, "active": pid, "state": init_payload})
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
     async def api_history(_request: web.Request) -> web.Response:
-        snap = state.watcher.snapshot()
-        snap["cdp"] = state.public_cdp_status()
-        snap["actions"] = list(state.pending_actions)
+        prov = state.active_provider
+        snap = prov.snapshot()
+        snap["provider"] = state.active_provider_id
+        snap["cdp"] = prov.public_health()
+        snap["actions"] = prov.get_cached_actions()
         return web.json_response(snap)
 
     async def api_send(request: web.Request) -> web.Response:
@@ -305,10 +320,12 @@ def build_app() -> web.Application:
             return web.json_response(
                 {"ok": False, "error": "Prompt cannot be empty"}, status=400
             )
+        prov = state.active_provider
         try:
-            result = await cdp_injector.send_prompt(prompt)
+            result = await prov.send_prompt(prompt)
             logger.info(
-                "Injected prompt (%d chars) via %s",
+                "[%s] Sent prompt (%d chars) via %s",
+                prov.id,
                 len(prompt),
                 result.get("submitted_via"),
             )
@@ -316,15 +333,15 @@ def build_app() -> web.Application:
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         except ConnectionError as exc:
-            await state.refresh_cdp_health()
+            await prov.refresh_health()
             return web.json_response({"ok": False, "error": str(exc)}, status=503)
         except Exception as exc:
-            logger.exception("Failed to inject prompt via CDP")
-            await state.refresh_cdp_health()
+            logger.exception("Failed to send prompt via %s", prov.id)
+            await prov.refresh_health()
             return web.json_response({"ok": False, "error": str(exc)}, status=502)
 
     async def api_actions(_request: web.Request) -> web.Response:
-        actions = await state.refresh_pending_actions()
+        actions = await state.active_provider.refresh_actions()
         return web.json_response({"ok": True, "actions": actions})
 
     async def api_click_action(request: web.Request) -> web.Response:
@@ -336,22 +353,26 @@ def build_app() -> web.Application:
             )
         label = str(body.get("label") or "").strip()
         index = int(body.get("index", 0))
+        action_id = body.get("action_id")
         if not label:
             return web.json_response(
                 {"ok": False, "error": "Button label is required"}, status=400
             )
+        prov = state.active_provider
         try:
-            res = await cdp_injector.click_action_button(label=label, index=index)
-            logger.info("Clicked IDE action button: %r (index=%d)", label, index)
-            await asyncio.sleep(0.35)
-            await state.refresh_pending_actions()
+            res = await prov.click_action(
+                label=label,
+                index=index,
+                action_id=str(action_id) if action_id is not None else None,
+            )
+            logger.info("[%s] Clicked action button: %r (index=%d)", prov.id, label, index)
             return web.json_response(res)
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         except ConnectionError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=503)
         except Exception as exc:
-            await state.refresh_pending_actions()
+            await prov.refresh_actions()
             return web.json_response({"ok": False, "error": str(exc)}, status=409)
 
     async def _capture_frame_bytes(scope: str, hwnd: int | None = None) -> bytes:
@@ -433,16 +454,15 @@ def build_app() -> web.Application:
         return web.FileResponse(path, headers={"Content-Type": "image/png"})
 
     async def api_list_reports(_request: web.Request) -> web.Response:
-        conv_id = state.watcher.active_conversation_id
+        conv_id = state.active_provider.snapshot().get("conversation_id")
         return web.json_response(
             {"ok": True, "reports": report_manager.list_reports(conversation_id=conv_id)}
         )
 
     async def api_get_session_media(request: web.Request) -> web.StreamResponse:
         filename = request.match_info["filename"]
-        path = report_manager.get_session_media_path(
-            state.watcher.active_conversation_id, filename
-        )
+        conv_id = state.active_provider.snapshot().get("conversation_id")
+        path = report_manager.get_session_media_path(conv_id, filename)
         if path is None:
             return web.json_response({"ok": False, "error": "Not found"}, status=404)
         ext = path.suffix.lower()
@@ -455,7 +475,7 @@ def build_app() -> web.Application:
 
     async def api_get_session_artifact(request: web.Request) -> web.StreamResponse:
         filename = request.match_info["filename"]
-        conv_id = state.watcher.active_conversation_id
+        conv_id = state.active_provider.snapshot().get("conversation_id")
         path = report_manager.get_session_artifact_path(conv_id, filename)
         if path is None:
             return web.json_response({"ok": False, "error": "Artifact not found"}, status=404)
@@ -491,7 +511,7 @@ def build_app() -> web.Application:
         except Exception:
             pass
 
-        if capture_fresh and state.cdp_health.get("reachable"):
+        if capture_fresh and state.providers["antigravity"].public_health().get("reachable"):
             try:
                 png = await cdp_injector.capture_screenshot(scope="ide")
                 fresh_meta = report_manager.save_screenshot(png, scope="ide")
@@ -500,7 +520,7 @@ def build_app() -> web.Application:
             except Exception as exc:
                 logger.warning("Fresh screenshot skipped during report generation: %s", exc)
 
-        snap = state.watcher.snapshot()
+        snap = state.active_provider.snapshot()
         meta = report_manager.generate_visual_report(
             snap, title=title, screenshot_filenames=selected_shots
         )
@@ -613,10 +633,7 @@ def build_app() -> web.Application:
         await ws.prepare(request)
         state.clients.add(ws)
         try:
-            init_payload = state.watcher.snapshot()
-            init_payload["event"] = "init"
-            init_payload["cdp"] = state.public_cdp_status()
-            init_payload["actions"] = list(state.pending_actions)
+            init_payload = state.build_init_payload()
             await ws.send_str(json.dumps(init_payload, ensure_ascii=False))
 
             async for msg in ws:
@@ -631,6 +648,8 @@ def build_app() -> web.Application:
     app.router.add_get("/", index)
     app.router.add_get("/manifest.json", manifest)
     app.router.add_get("/api/status", api_status)
+    app.router.add_get("/api/providers", api_providers)
+    app.router.add_post("/api/provider", api_switch_provider)
     app.router.add_get("/api/history", api_history)
     app.router.add_post("/api/send", api_send)
     app.router.add_get("/api/actions", api_actions)

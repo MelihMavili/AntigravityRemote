@@ -72,6 +72,18 @@ Lightweight, security-first, self-hosted remote monitoring and control web panel
 
 *(Note: Win32 external desktop window capture is currently Windows-only; live chat, prompt injection, remote approvals, IDE CDP capture, visual reports, and local web app preview work across Windows, macOS, and Linux.)*
 
+## Using with OpenCode (Local Server)
+
+Antigravity Remote includes a built-in **OpenCode** adapter (`providers/opencode.py`) that connects strictly to `127.0.0.1:4096`:
+
+1. Start OpenCode in headless local server mode on your computer:
+   ```bash
+   opencode serve --hostname 127.0.0.1 --port 4096
+   ```
+   *(If you protect OpenCode with a password, set `OPENCODE_SERVER_PASSWORD` in your environment before launching Antigravity Remote. Optional: override the port via `OPENCODE_PORT`.)*
+2. On your phone, tap the **☰** menu and select **OpenCode (127.0.0.1)** under **Active Agent**.
+3. Prompts, live SSE responses, status (`IDLE / RUNNING / ERROR`), and permission approvals (`Allow once / Allow always / Reject`) stream directly to your phone.
+
 ## Updating Selectors After an IDE Update
 
 All DOM selectors live in `selectors.json`. If a future Antigravity IDE update changes the chat UI, run:

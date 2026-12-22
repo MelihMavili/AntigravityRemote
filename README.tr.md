@@ -71,6 +71,18 @@
 
 *(Not: Win32 harici masaüstü pencere yakalama şu an yalnızca Windows içindir; canlı sohbet, mesaj gönderme, uzaktan onay butonları, IDE CDP görüntüsü, görselli raporlar ve yerel web önizleme Windows, macOS ve Linux'un tamamında çalışır.)*
 
+## OpenCode ile Kullanım (Yerel Sunucu)
+
+Antigravity Remote artık yerleşik **OpenCode** adaptörü (`providers/opencode.py`) ile gelir ve yalnızca `127.0.0.1:4096` üzerinden bağlanır:
+
+1. Bilgisayarınızda OpenCode'u yerel sunucu modunda başlatın:
+   ```bash
+   opencode serve --hostname 127.0.0.1 --port 4096
+   ```
+   *(Şifre koruması kullanıyorsanız Antigravity Remote'u başlatmadan önce ortam değişkeni olarak `OPENCODE_SERVER_PASSWORD` tanımlayabilirsiniz. Farklı port için `OPENCODE_PORT` kullanılabilir.)*
+2. Telefonunuzda üst soldaki **☰** menüsüne dokunup **Active Agent** altından **OpenCode (127.0.0.1)** seçeneğini seçin.
+3. Mesaj gönderme, canlı SSE yanıt akışı, durum (`IDLE / RUNNING / ERROR`) ve izin onayları (`Allow once / Allow always / Reject`) doğrudan telefonunuzdan çalışır.
+
 ## IDE Güncellemesi Sonrası Seçici Yenileme
 
 Tüm DOM seçicileri `selectors.json` dosyasında tutulur. İleride bir Antigravity IDE güncellemesi arayüzü değiştirirse şu komutu çalıştırarak yeni seçicileri görebilirsiniz:

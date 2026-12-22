@@ -18,6 +18,11 @@ SERVER_PORT: int = 8765
 CDP_HOST: str = "127.0.0.1"
 CDP_PORT: int = 9222
 
+OPENCODE_HOST: str = "127.0.0.1"
+OPENCODE_PORT: int = int(os.environ.get("OPENCODE_PORT", "4096"))
+OPENCODE_USERNAME: str = os.environ.get("OPENCODE_SERVER_USERNAME", "opencode")
+OPENCODE_PASSWORD: str = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
+
 # Paths
 PROJECT_DIR: Path = Path(__file__).resolve().parent
 STATIC_DIR: Path = PROJECT_DIR / "static"
@@ -88,11 +93,11 @@ MAX_PROMPT_LENGTH: int = 16000
 # Local web app preview proxy (Layer C): strictly 127.0.0.1 only, never self or CDP port
 PREVIEW_MIN_PORT: int = 1024
 PREVIEW_MAX_PORT: int = 65535
-PREVIEW_BLOCKED_PORTS: set[int] = {SERVER_PORT, CDP_PORT}
+PREVIEW_BLOCKED_PORTS: set[int] = {SERVER_PORT, CDP_PORT, OPENCODE_PORT}
 
 
 def assert_localhost_only() -> None:
-    """Verify that server and CDP hosts are strictly 127.0.0.1."""
+    """Verify that server, CDP, and OpenCode hosts are strictly 127.0.0.1."""
     if SERVER_HOST != "127.0.0.1":
         raise RuntimeError(
             f"Security violation: SERVER_HOST must be '127.0.0.1', got {SERVER_HOST!r}"
@@ -100,4 +105,8 @@ def assert_localhost_only() -> None:
     if CDP_HOST != "127.0.0.1":
         raise RuntimeError(
             f"Security violation: CDP_HOST must be '127.0.0.1', got {CDP_HOST!r}"
+        )
+    if OPENCODE_HOST != "127.0.0.1":
+        raise RuntimeError(
+            f"Security violation: OPENCODE_HOST must be '127.0.0.1', got {OPENCODE_HOST!r}"
         )

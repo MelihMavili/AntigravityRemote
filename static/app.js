@@ -18,6 +18,7 @@
   const menuBtn = document.getElementById("menu-btn");
   const navMenu = document.getElementById("nav-menu");
   const navBackdrop = document.getElementById("nav-backdrop");
+  const providerListEl = document.getElementById("provider-list");
   const navItems = Array.from(document.querySelectorAll(".nav-item"));
   const menuActionDot = document.getElementById("menu-action-dot");
   const navActionBadge = document.getElementById("nav-action-badge");
@@ -154,20 +155,69 @@
     else agentBadgeEl.classList.add("badge-idle");
   }
 
+  let activeProviderId = "antigravity";
+  let activeProviderName = "Antigravity IDE";
+
+  function renderProviders(providers, activeId) {
+    if (activeId) activeProviderId = activeId;
+    if (!providerListEl || !Array.isArray(providers)) return;
+    providerListEl.innerHTML = "";
+    for (const p of providers) {
+      if (p.id === activeProviderId) activeProviderName = p.name || p.id;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "nav-item" + (p.id === activeProviderId ? " active" : "");
+      const label = document.createElement("span");
+      label.textContent = p.name || p.id;
+      const dot = document.createElement("span");
+      dot.className = "prov-dot " + (p.ready ? "prov-dot-ok" : "prov-dot-off");
+      dot.title = p.ready ? "Connected" : (p.error || "Offline");
+      btn.append(label, dot);
+      btn.addEventListener("click", async () => {
+        if (p.id === activeProviderId) {
+          setMenuOpen(false);
+          return;
+        }
+        try {
+          const resp = await fetch("/api/provider", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ provider: p.id }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            showToast(data.error || "Failed to switch agent", "error");
+          } else {
+            showToast(`Switched to ${p.name}`, "ok");
+            setMenuOpen(false);
+          }
+        } catch (err) {
+          showToast(`Network error: ${err.message}`, "error");
+        }
+      });
+      providerListEl.appendChild(btn);
+    }
+    if (activeTab === "chat" && pageTitleEl) {
+      pageTitleEl.textContent = activeProviderId === "antigravity" ? "Antigravity Remote" : `${activeProviderName}`;
+    }
+    inputEl.placeholder = `Send a prompt to ${activeProviderName}...`;
+  }
+
   function setCdpStatus(cdp) {
+    const prefix = (cdp && cdp.prefix) || "CDP";
     cdpBadgeEl.className = "badge";
     if (cdp && cdp.ready) {
       cdpBadgeEl.classList.add("badge-ok");
-      cdpBadgeEl.textContent = "CDP OK";
-      cdpBadgeEl.title = `Ready (${cdp.input_selector || "selector matched"})`;
+      cdpBadgeEl.textContent = `${prefix} OK`;
+      cdpBadgeEl.title = `Ready (${cdp.input_selector || "connected"})`;
     } else if (cdp && cdp.reachable) {
       cdpBadgeEl.classList.add("badge-warn");
-      cdpBadgeEl.textContent = "CDP SEL?";
-      cdpBadgeEl.title = cdp.error || "CDP reachable but selectors did not match";
+      cdpBadgeEl.textContent = `${prefix} ?`;
+      cdpBadgeEl.title = cdp.error || "Reachable but not ready";
     } else {
       cdpBadgeEl.classList.add("badge-off");
-      cdpBadgeEl.textContent = "CDP OFF";
-      cdpBadgeEl.title = (cdp && cdp.error) || "CDP endpoint unreachable";
+      cdpBadgeEl.textContent = `${prefix} OFF`;
+      cdpBadgeEl.title = (cdp && cdp.error) || "Endpoint unreachable";
     }
   }
 
@@ -227,7 +277,11 @@
           const resp = await fetch("/api/action", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ label: act.label, index: act.index }),
+            body: JSON.stringify({
+              label: act.label,
+              index: act.index,
+              action_id: act.action_id || null,
+            }),
           });
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok || !data.ok) {
@@ -725,11 +779,14 @@
       }
 
       if (payload.event === "init") {
+        if (payload.providers) renderProviders(payload.providers, payload.provider);
         setConversationId(payload.conversation_id);
         setAgentStatus(payload.status);
         setCdpStatus(payload.cdp);
         renderActions(payload.actions || []);
         resetFeed(payload.messages || []);
+      } else if (payload.event === "providers") {
+        renderProviders(payload.providers || [], payload.active);
       } else if (payload.event === "conversation_switched") {
         setConversationId(payload.conversation_id);
         setAgentStatus(payload.status);
