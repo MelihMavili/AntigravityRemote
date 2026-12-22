@@ -352,6 +352,38 @@ def build_app(
         logger.info("[%s] Selected model: %r", prov.id, selected or "default")
         return web.json_response({"ok": True, "provider": prov.id, "selected": selected})
 
+    async def api_projects(_request: web.Request) -> web.Response:
+        prov = state.active_provider
+        projects = await prov.list_projects()
+        return web.json_response(
+            {
+                "ok": True,
+                "provider": prov.id,
+                "selected": prov.get_selected_project(),
+                "projects": projects,
+            }
+        )
+
+    async def api_set_project(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response(
+                {"ok": False, "error": "Invalid JSON request body"}, status=400
+            )
+        directory = str(body.get("directory") or "").strip()
+        if not directory:
+            return web.json_response(
+                {"ok": False, "error": "Directory path is required"}, status=400
+            )
+        prov = state.active_provider
+        try:
+            selected = await prov.set_project(directory)
+            logger.info("[%s] Switched project directory: %s", prov.id, selected)
+            return web.json_response({"ok": True, "provider": prov.id, "selected": selected})
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
     async def api_history(_request: web.Request) -> web.Response:
         prov = state.active_provider
         snap = prov.snapshot()
@@ -704,6 +736,8 @@ def build_app(
     app.router.add_post("/api/provider", api_switch_provider)
     app.router.add_get("/api/models", api_models)
     app.router.add_post("/api/model", api_set_model)
+    app.router.add_get("/api/projects", api_projects)
+    app.router.add_post("/api/project", api_set_project)
     app.router.add_get("/api/history", api_history)
     app.router.add_post("/api/send", api_send)
     app.router.add_get("/api/actions", api_actions)

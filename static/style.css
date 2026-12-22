@@ -200,6 +200,17 @@ body {
   font-size: 13px;
 }
 
+.project-custom-form {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.btn-sm {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
 .brand-text {
   min-width: 0;
 }

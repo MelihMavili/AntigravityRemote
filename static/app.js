@@ -21,6 +21,10 @@
   const providerListEl = document.getElementById("provider-list");
   const modelPickerWrap = document.getElementById("model-picker-wrap");
   const modelSelectEl = document.getElementById("model-select");
+  const projectPickerWrap = document.getElementById("project-picker-wrap");
+  const projectSelectEl = document.getElementById("project-select");
+  const projectCustomForm = document.getElementById("project-custom-form");
+  const projectCustomInput = document.getElementById("project-custom-input");
   const navItems = Array.from(document.querySelectorAll(".nav-item"));
   const menuActionDot = document.getElementById("menu-action-dot");
   const navActionBadge = document.getElementById("nav-action-badge");
@@ -248,6 +252,72 @@
       } catch (err) {
         showToast(`Network error: ${err.message}`, "error");
       }
+    });
+  }
+
+  async function loadProjects() {
+    if (!projectPickerWrap || !projectSelectEl) return;
+    if (activeProviderId === "antigravity" || activeProviderId === "chatgpt_web") {
+      projectPickerWrap.classList.add("hidden");
+      return;
+    }
+    try {
+      const resp = await fetch("/api/projects");
+      const data = await resp.json();
+      const projects = data.projects || [];
+      projectPickerWrap.classList.remove("hidden");
+      projectSelectEl.innerHTML = "";
+      if (projects.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = data.selected || "Current folder";
+        projectSelectEl.appendChild(opt);
+      } else {
+        for (const p of projects) {
+          const opt = document.createElement("option");
+          opt.value = p.path;
+          opt.textContent = p.label || p.path;
+          projectSelectEl.appendChild(opt);
+        }
+      }
+      if (data.selected) {
+        projectSelectEl.value = data.selected;
+      }
+    } catch {
+      projectPickerWrap.classList.add("hidden");
+    }
+  }
+
+  async function applyProject(directory) {
+    const dir = String(directory || "").trim();
+    if (!dir) return;
+    try {
+      const resp = await fetch("/api/project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ directory: dir }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        showToast(data.error || "Failed to switch project", "error");
+      } else {
+        showToast(`Project: ${data.selected}`, "ok");
+        loadProjects();
+        setMenuOpen(false);
+      }
+    } catch (err) {
+      showToast(`Network error: ${err.message}`, "error");
+    }
+  }
+
+  if (projectSelectEl) {
+    projectSelectEl.addEventListener("change", () => applyProject(projectSelectEl.value));
+  }
+  if (projectCustomForm) {
+    projectCustomForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      applyProject(projectCustomInput.value);
+      projectCustomInput.value = "";
     });
   }
 
@@ -829,6 +899,7 @@
       if (payload.event === "init") {
         if (payload.providers) renderProviders(payload.providers, payload.provider);
         loadModels();
+        loadProjects();
         setConversationId(payload.conversation_id);
         setAgentStatus(payload.status);
         setCdpStatus(payload.cdp);

@@ -124,7 +124,9 @@ class OpenCodeProvider(BaseProvider):
         self.agent_status: str = "IDLE"
         self.active_session_id: str | None = None
         self.selected_model: str = ""
+        self.selected_project: str = ""
         self.available_models: list[dict[str, str]] = []
+        self.available_projects: list[dict[str, str]] = []
         self.recent_messages: list[dict[str, Any]] = []
         self._pending_permissions: dict[str, dict[str, Any]] = {}
         self._health_task: asyncio.Task[None] | None = None
@@ -271,6 +273,10 @@ class OpenCodeProvider(BaseProvider):
                                 )
                                 if sessions:
                                     self.active_session_id = str(sessions[0]["id"])
+                                    loc = (sessions[0].get("location") or {}).get("directory") if isinstance(sessions[0].get("location"), dict) else None
+                                    if loc and not self.selected_project:
+                                        self.selected_project = str(loc)
+                                    self._collect_projects_from_sessions(sessions)
                                     await self._load_session_history(session, self.active_session_id)
                 if self.reachable and not self.available_models:
                     await self._refresh_models(session)
@@ -373,20 +379,111 @@ class OpenCodeProvider(BaseProvider):
         except Exception as exc:
             logger.debug("Failed to load OpenCode history: %s", exc)
 
+    def _collect_projects_from_sessions(self, sessions: list[dict[str, Any]]) -> None:
+        seen = {p["path"] for p in self.available_projects}
+        for s in sessions:
+            loc = s.get("location")
+            d = str(loc.get("directory") or "").strip() if isinstance(loc, dict) else ""
+            if d and d not in seen:
+                seen.add(d)
+                label = d.rstrip("/\\").split("/")[-1].split("\\")[-1] or d
+                self.available_projects.append({"path": d, "label": f"{label} ({d})"})
+
+    async def list_projects(self) -> list[dict[str, str]]:
+        if self.reachable:
+            timeout = aiohttp.ClientTimeout(total=3.0)
+            try:
+                async with aiohttp.ClientSession(
+                    timeout=timeout, auth=self._auth(), headers=self._json_headers()
+                ) as session:
+                    async with session.get(f"{self.api_base}/session") as resp:
+                        if resp.status == 200 and "application/json" in (resp.headers.get("Content-Type") or "").lower():
+                            data = _unwrap_data(await resp.json())
+                            if isinstance(data, list):
+                                self._collect_projects_from_sessions(
+                                    [s for s in data if isinstance(s, dict)]
+                                )
+            except Exception:
+                pass
+        return list(self.available_projects)
+
+    def get_selected_project(self) -> str:
+        return self.selected_project
+
+    async def set_project(self, directory: str) -> str:
+        target = directory.strip()
+        if not target:
+            return self.selected_project
+        self.selected_project = target
+        if not any(p["path"] == target for p in self.available_projects):
+            label = target.rstrip("/\\").split("/")[-1].split("\\")[-1] or target
+            self.available_projects.insert(0, {"path": target, "label": f"{label} ({target})"})
+        # Switch to latest session in this directory, or create a new one on next prompt
+        self.active_session_id = None
+        self.recent_messages = []
+        if self.reachable:
+            timeout = aiohttp.ClientTimeout(total=4.0)
+            try:
+                async with aiohttp.ClientSession(
+                    timeout=timeout, auth=self._auth(), headers=self._json_headers()
+                ) as session:
+                    async with session.get(f"{self.api_base}/session") as resp:
+                        if resp.status == 200 and "application/json" in (resp.headers.get("Content-Type") or "").lower():
+                            data = _unwrap_data(await resp.json())
+                            if isinstance(data, list):
+                                matching = [
+                                    s for s in data
+                                    if isinstance(s, dict)
+                                    and isinstance(s.get("location"), dict)
+                                    and str(s["location"].get("directory") or "").strip() == target
+                                    and s.get("id")
+                                ]
+                                if matching:
+                                    matching.sort(
+                                        key=lambda s: (s.get("time") or {}).get("updated", 0)
+                                        if isinstance(s.get("time"), dict)
+                                        else 0,
+                                        reverse=True,
+                                    )
+                                    self.active_session_id = str(matching[0]["id"])
+                                    await self._load_session_history(session, self.active_session_id)
+            except Exception:
+                pass
+        await self.emit(
+            {
+                "event": "conversation_switched",
+                "conversation_id": self.active_session_id,
+                "status": self.agent_status,
+                "messages": list(self.recent_messages),
+            }
+        )
+        return self.selected_project
+
     async def _ensure_session(self, session: aiohttp.ClientSession) -> str:
         if self.active_session_id:
             return self.active_session_id
-        # Check existing sessions first
+        # Check existing sessions first (matching selected_project if set)
         async with session.get(f"{self.api_base}/session") as resp:
             if resp.status == 200 and "application/json" in (resp.headers.get("Content-Type") or "").lower():
                 data = _unwrap_data(await resp.json())
                 if isinstance(data, list) and data:
-                    first = next((s for s in data if isinstance(s, dict) and s.get("id")), None)
-                    if first:
-                        self.active_session_id = str(first["id"])
+                    candidates = [s for s in data if isinstance(s, dict) and s.get("id")]
+                    if self.selected_project:
+                        filtered = [
+                            s for s in candidates
+                            if isinstance(s.get("location"), dict)
+                            and str(s["location"].get("directory") or "").strip() == self.selected_project
+                        ]
+                        candidates = filtered
+                    if candidates:
+                        self.active_session_id = str(candidates[0]["id"])
                         return self.active_session_id
         # Create a new session
-        async with session.post(f"{self.api_base}/session", json={}) as resp:
+        create_body: dict[str, Any] = {}
+        if self.selected_project:
+            create_body["directory"] = self.selected_project
+            create_body["location"] = {"directory": self.selected_project}
+        async with session.post(f"{self.api_base}/session", json=create_body) as resp:
             if resp.status not in (200, 201):
                 raise RuntimeError(f"Failed to create OpenCode session (HTTP {resp.status})")
             created = _unwrap_data(await resp.json())
@@ -427,17 +524,28 @@ class OpenCodeProvider(BaseProvider):
             except aiohttp.ClientError as exc:
                 raise ConnectionError(f"OpenCode server not reachable: {exc}") from exc
 
-            payload: dict[str, Any] = {"parts": [{"type": "text", "text": text}]}
+            model_obj: dict[str, str] | None = None
             if self.selected_model and "/" in self.selected_model:
                 prov_id, mod_id = self.selected_model.split("/", 1)
-                payload["model"] = {"providerID": prov_id, "modelID": mod_id}
+                model_obj = {"providerID": prov_id, "modelID": mod_id}
+
+            # OpenCode v2 /api/session/{id}/prompt expects {"text": "..."}
+            v2_payload: dict[str, Any] = {"text": text}
+            if model_obj:
+                v2_payload["model"] = model_obj
+
+            # Legacy v1 /prompt_async and /message expect {"parts": [{"type": "text", "text": "..."}]}
+            v1_payload: dict[str, Any] = {"parts": [{"type": "text", "text": text}]}
+            if model_obj:
+                v1_payload["model"] = model_obj
+
             endpoints = [
-                (f"{self.api_base}/session/{sid}/prompt_async", "opencode_prompt_async"),
-                (f"{self.api_base}/session/{sid}/prompt", "opencode_prompt"),
-                (f"{self.api_base}/session/{sid}/message", "opencode_message"),
+                (f"{self.api_base}/session/{sid}/prompt", v2_payload, "opencode_v2_prompt"),
+                (f"{self.api_base}/session/{sid}/prompt_async", v1_payload, "opencode_prompt_async"),
+                (f"{self.api_base}/session/{sid}/message", v1_payload, "opencode_message"),
             ]
             last_err = "Failed to send prompt to OpenCode"
-            for url, via in endpoints:
+            for url, payload, via in endpoints:
                 async with session.post(url, json=payload) as resp:
                     if resp.status in (200, 201, 202, 204):
                         self.agent_status = "RUNNING"

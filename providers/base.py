@@ -70,3 +70,15 @@ class BaseProvider(ABC):
     async def set_model(self, model_id: str) -> str:
         """Optional: select active model id for subsequent prompts."""
         return ""
+
+    async def list_projects(self) -> list[dict[str, str]]:
+        """Optional: return available project directories [{path, label}]."""
+        return []
+
+    def get_selected_project(self) -> str:
+        """Optional: return active project directory path."""
+        return ""
+
+    async def set_project(self, directory: str) -> str:
+        """Optional: switch active project directory."""
+        return ""

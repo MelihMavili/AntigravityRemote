@@ -147,6 +147,20 @@ class CodexCLIProvider(BaseProvider):
         self.selected_model = model_id.strip()
         return self.selected_model
 
+    async def list_projects(self) -> list[dict[str, str]]:
+        return [{"path": self.workdir, "label": self.workdir}]
+
+    def get_selected_project(self) -> str:
+        return self.workdir
+
+    async def set_project(self, directory: str) -> str:
+        target = os.path.expanduser(directory.strip())
+        if not target or not os.path.isdir(target):
+            raise ValueError(f"Directory does not exist: {target!r}")
+        self.workdir = target
+        self.thread_id = None
+        return self.workdir
+
     async def send_prompt(self, prompt_text: str) -> dict[str, Any]:
         text = prompt_text.strip()
         if not text:
