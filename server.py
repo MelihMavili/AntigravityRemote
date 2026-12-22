@@ -25,7 +25,14 @@ import cdp_injector
 import config
 import report_manager
 import window_capture
-from providers import AntigravityProvider, BaseProvider, OpenCodeProvider
+from providers import (
+    AntigravityProvider,
+    BaseProvider,
+    ChatGPTWebProvider,
+    ClaudeCodeProvider,
+    CodexCLIProvider,
+    OpenCodeProvider,
+)
 
 logger = logging.getLogger("antigravity_remote.server")
 
@@ -136,13 +143,25 @@ async def _is_local_port_open(port: int, timeout: float = 0.25) -> bool:
 class RemoteAppState:
     """Shared state managing WebSocket clients and active coding-agent provider."""
 
-    def __init__(self, opencode_base_url: str | None = None) -> None:
+    def __init__(
+        self,
+        opencode_base_url: str | None = None,
+        claude_bin_override: list[str] | None = None,
+        codex_bin_override: list[str] | None = None,
+    ) -> None:
         self.clients: set[web.WebSocketResponse] = set()
         self.providers: dict[str, BaseProvider] = {
             "antigravity": AntigravityProvider(on_event=self.on_provider_event),
             "opencode": OpenCodeProvider(
                 on_event=self.on_provider_event, base_url=opencode_base_url
             ),
+            "claude_code": ClaudeCodeProvider(
+                on_event=self.on_provider_event, bin_override=claude_bin_override
+            ),
+            "codex_cli": CodexCLIProvider(
+                on_event=self.on_provider_event, bin_override=codex_bin_override
+            ),
+            "chatgpt_web": ChatGPTWebProvider(on_event=self.on_provider_event),
         }
         default_p = os.environ.get("REMOTE_DEFAULT_PROVIDER", "antigravity").strip().lower()
         self.active_provider_id: str = (
@@ -228,10 +247,18 @@ class RemoteAppState:
         self.clients.clear()
 
 
-def build_app(opencode_base_url: str | None = None) -> web.Application:
+def build_app(
+    opencode_base_url: str | None = None,
+    claude_bin_override: list[str] | None = None,
+    codex_bin_override: list[str] | None = None,
+) -> web.Application:
     config.assert_localhost_only()
     app = web.Application(middlewares=[security_headers_middleware])
-    state = RemoteAppState(opencode_base_url=opencode_base_url)
+    state = RemoteAppState(
+        opencode_base_url=opencode_base_url,
+        claude_bin_override=claude_bin_override,
+        codex_bin_override=codex_bin_override,
+    )
     app["state"] = state
 
     async def on_startup(_app: web.Application) -> None:

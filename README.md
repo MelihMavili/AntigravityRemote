@@ -72,17 +72,19 @@ Lightweight, security-first, self-hosted remote monitoring and control web panel
 
 *(Note: Win32 external desktop window capture is currently Windows-only; live chat, prompt injection, remote approvals, IDE CDP capture, visual reports, and local web app preview work across Windows, macOS, and Linux.)*
 
-## Using with OpenCode (Local Server)
+## Supported Agents (Multi-Provider Switcher)
 
-Antigravity Remote includes a built-in **OpenCode** adapter (`providers/opencode.py`) that connects strictly to `127.0.0.1:4096`:
+Tap the **☰** menu on your phone under **Active Agent** to switch live between any connected backend (no server restart needed):
 
-1. Start OpenCode in headless local server mode on your computer:
-   ```bash
-   opencode serve --hostname 127.0.0.1 --port 4096
-   ```
-   *(If you protect OpenCode with a password, set `OPENCODE_SERVER_PASSWORD` in your environment before launching Antigravity Remote. Optional: override the port via `OPENCODE_PORT`.)*
-2. On your phone, tap the **☰** menu and select **OpenCode (127.0.0.1)** under **Active Agent**.
-3. Prompts, live SSE responses, status (`IDLE / RUNNING / ERROR`), and permission approvals (`Allow once / Allow always / Reject`) stream directly to your phone.
+| Agent | How it connects | Setup on your computer |
+| :--- | :--- | :--- |
+| **Antigravity IDE** | Local Transcripts + CDP (`127.0.0.1:9222`) | Launched automatically by `Antigravity_Remote_Baslat.bat` / `./start.sh` |
+| **OpenCode** | Local REST + SSE (`127.0.0.1:4096`) | Run `opencode serve --hostname 127.0.0.1 --port 4096` *(optional: `OPENCODE_SERVER_PASSWORD`, `OPENCODE_PORT`)* |
+| **Claude Code (CLI)** | Local `claude -p --output-format stream-json` | Install Anthropic `claude` CLI in `PATH` *(optional: `CLAUDE_BIN`, `AGENT_WORKDIR`)* |
+| **Codex (CLI)** | Local `codex exec --json` | Install OpenAI `codex` CLI in `PATH` *(optional: `CODEX_BIN`, `AGENT_WORKDIR`)* |
+| **ChatGPT (Browser CDP)** | Local Chrome/Edge CDP (`127.0.0.1:9223`) | Launch Chrome/Edge with `--remote-debugging-port=9223 --remote-debugging-address=127.0.0.1` and open `chatgpt.com` *(optional: `CHATGPT_CDP_PORT`)* |
+
+*(You can also set `REMOTE_DEFAULT_PROVIDER=opencode` — or `claude_code`, `codex_cli`, `chatgpt_web` — before starting the server.)*
 
 ## Updating Selectors After an IDE Update
 

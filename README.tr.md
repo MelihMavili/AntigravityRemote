@@ -71,17 +71,19 @@
 
 *(Not: Win32 harici masaüstü pencere yakalama şu an yalnızca Windows içindir; canlı sohbet, mesaj gönderme, uzaktan onay butonları, IDE CDP görüntüsü, görselli raporlar ve yerel web önizleme Windows, macOS ve Linux'un tamamında çalışır.)*
 
-## OpenCode ile Kullanım (Yerel Sunucu)
+## Desteklenen Ajanlar (Çoklu Sağlayıcı Seçici)
 
-Antigravity Remote artık yerleşik **OpenCode** adaptörü (`providers/opencode.py`) ile gelir ve yalnızca `127.0.0.1:4096` üzerinden bağlanır:
+Telefonunuzdaki **☰** menüsünün **Active Agent** bölümünden sunucuyu yeniden başlatmadan tek dokunuşla geçiş yapabilirsiniz:
 
-1. Bilgisayarınızda OpenCode'u yerel sunucu modunda başlatın:
-   ```bash
-   opencode serve --hostname 127.0.0.1 --port 4096
-   ```
-   *(Şifre koruması kullanıyorsanız Antigravity Remote'u başlatmadan önce ortam değişkeni olarak `OPENCODE_SERVER_PASSWORD` tanımlayabilirsiniz. Farklı port için `OPENCODE_PORT` kullanılabilir.)*
-2. Telefonunuzda üst soldaki **☰** menüsüne dokunup **Active Agent** altından **OpenCode (127.0.0.1)** seçeneğini seçin.
-3. Mesaj gönderme, canlı SSE yanıt akışı, durum (`IDLE / RUNNING / ERROR`) ve izin onayları (`Allow once / Allow always / Reject`) doğrudan telefonunuzdan çalışır.
+| Ajan | Bağlantı Yöntemi | Bilgisayarda Hazırlık |
+| :--- | :--- | :--- |
+| **Antigravity IDE** | Yerel Transcript + CDP (`127.0.0.1:9222`) | `Antigravity_Remote_Baslat.bat` / `./start.sh` ile otomatik açılır |
+| **OpenCode** | Yerel REST + SSE (`127.0.0.1:4096`) | `opencode serve --hostname 127.0.0.1 --port 4096` çalıştırın *(opsiyonel: `OPENCODE_SERVER_PASSWORD`, `OPENCODE_PORT`)* |
+| **Claude Code (CLI)** | Yerel `claude -p --output-format stream-json` | `claude` CLI'nin `PATH` içinde kurulu olması yeterli *(opsiyonel: `CLAUDE_BIN`, `AGENT_WORKDIR`)* |
+| **Codex (CLI)** | Yerel `codex exec --json` | `codex` CLI'nin `PATH` içinde kurulu olması yeterli *(opsiyonel: `CODEX_BIN`, `AGENT_WORKDIR`)* |
+| **ChatGPT (Browser CDP)** | Yerel Chrome/Edge CDP (`127.0.0.1:9223`) | Chrome/Edge'i `--remote-debugging-port=9223 --remote-debugging-address=127.0.0.1` ile açıp `chatgpt.com` sekmesini açın *(opsiyonel: `CHATGPT_CDP_PORT`)* |
+
+*(Başlangıçta varsayılan ajanı belirlemek için `REMOTE_DEFAULT_PROVIDER=opencode` — veya `claude_code`, `codex_cli`, `chatgpt_web` — ortam değişkenini kullanabilirsiniz.)*
 
 ## IDE Güncellemesi Sonrası Seçici Yenileme
 
