@@ -19,12 +19,9 @@
   const navMenu = document.getElementById("nav-menu");
   const navBackdrop = document.getElementById("nav-backdrop");
   const providerListEl = document.getElementById("provider-list");
-  const modelPickerWrap = document.getElementById("model-picker-wrap");
+  const composerControlsEl = document.getElementById("composer-controls");
   const modelSelectEl = document.getElementById("model-select");
-  const projectPickerWrap = document.getElementById("project-picker-wrap");
   const projectSelectEl = document.getElementById("project-select");
-  const projectCustomForm = document.getElementById("project-custom-form");
-  const projectCustomInput = document.getElementById("project-custom-input");
   const navItems = Array.from(document.querySelectorAll(".nav-item"));
   const menuActionDot = document.getElementById("menu-action-dot");
   const navActionBadge = document.getElementById("nav-action-badge");
@@ -209,21 +206,30 @@
     inputEl.placeholder = `Send a prompt to ${activeProviderName}...`;
   }
 
+  function syncComposerControlsVisibility() {
+    if (!composerControlsEl) return;
+    const anyVisible =
+      (modelSelectEl && !modelSelectEl.classList.contains("hidden")) ||
+      (projectSelectEl && !projectSelectEl.classList.contains("hidden"));
+    composerControlsEl.classList.toggle("hidden", !anyVisible);
+  }
+
   async function loadModels() {
-    if (!modelPickerWrap || !modelSelectEl) return;
+    if (!modelSelectEl) return;
     try {
       const resp = await fetch("/api/models");
       const data = await resp.json();
       const models = data.models || [];
       if (models.length === 0) {
-        modelPickerWrap.classList.add("hidden");
+        modelSelectEl.classList.add("hidden");
+        syncComposerControlsVisibility();
         return;
       }
-      modelPickerWrap.classList.remove("hidden");
+      modelSelectEl.classList.remove("hidden");
       modelSelectEl.innerHTML = "";
       const defOpt = document.createElement("option");
       defOpt.value = "";
-      defOpt.textContent = "Default (auto)";
+      defOpt.textContent = "Model: Auto";
       modelSelectEl.appendChild(defOpt);
       for (const m of models) {
         const opt = document.createElement("option");
@@ -232,8 +238,10 @@
         modelSelectEl.appendChild(opt);
       }
       modelSelectEl.value = data.selected || "";
+      syncComposerControlsVisibility();
     } catch {
-      modelPickerWrap.classList.add("hidden");
+      modelSelectEl.classList.add("hidden");
+      syncComposerControlsVisibility();
     }
   }
 
@@ -247,7 +255,7 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (resp.ok && data.ok) {
-          showToast(`Model: ${data.selected || "Default (auto)"}`, "ok");
+          showToast(`Model: ${data.selected || "Auto"}`, "ok");
         }
       } catch (err) {
         showToast(`Network error: ${err.message}`, "error");
@@ -256,35 +264,37 @@
   }
 
   async function loadProjects() {
-    if (!projectPickerWrap || !projectSelectEl) return;
+    if (!projectSelectEl) return;
     if (activeProviderId === "antigravity" || activeProviderId === "chatgpt_web") {
-      projectPickerWrap.classList.add("hidden");
+      projectSelectEl.classList.add("hidden");
+      syncComposerControlsVisibility();
       return;
     }
     try {
       const resp = await fetch("/api/projects");
       const data = await resp.json();
       const projects = data.projects || [];
-      projectPickerWrap.classList.remove("hidden");
+      projectSelectEl.classList.remove("hidden");
       projectSelectEl.innerHTML = "";
-      if (projects.length === 0) {
+      for (const p of projects) {
         const opt = document.createElement("option");
-        opt.value = "";
-        opt.textContent = data.selected || "Current folder";
+        opt.value = p.path;
+        const shortName = p.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p.path;
+        opt.textContent = `Project: ${shortName}`;
+        opt.title = p.path;
         projectSelectEl.appendChild(opt);
-      } else {
-        for (const p of projects) {
-          const opt = document.createElement("option");
-          opt.value = p.path;
-          opt.textContent = p.label || p.path;
-          projectSelectEl.appendChild(opt);
-        }
       }
+      const customOpt = document.createElement("option");
+      customOpt.value = "__custom__";
+      customOpt.textContent = "+ Custom folder...";
+      projectSelectEl.appendChild(customOpt);
       if (data.selected) {
         projectSelectEl.value = data.selected;
       }
+      syncComposerControlsVisibility();
     } catch {
-      projectPickerWrap.classList.add("hidden");
+      projectSelectEl.classList.add("hidden");
+      syncComposerControlsVisibility();
     }
   }
 
@@ -303,7 +313,6 @@
       } else {
         showToast(`Project: ${data.selected}`, "ok");
         loadProjects();
-        setMenuOpen(false);
       }
     } catch (err) {
       showToast(`Network error: ${err.message}`, "error");
@@ -311,13 +320,17 @@
   }
 
   if (projectSelectEl) {
-    projectSelectEl.addEventListener("change", () => applyProject(projectSelectEl.value));
-  }
-  if (projectCustomForm) {
-    projectCustomForm.addEventListener("submit", (ev) => {
-      ev.preventDefault();
-      applyProject(projectCustomInput.value);
-      projectCustomInput.value = "";
+    projectSelectEl.addEventListener("change", () => {
+      if (projectSelectEl.value === "__custom__") {
+        const custom = window.prompt("Enter full project folder path:");
+        if (custom && custom.trim()) {
+          applyProject(custom.trim());
+        } else {
+          loadProjects();
+        }
+        return;
+      }
+      applyProject(projectSelectEl.value);
     });
   }
 
@@ -437,7 +450,13 @@
       roleLabel = "Error";
     } else {
       article.classList.add("msg-planner");
-      roleLabel = "Antigravity";
+      roleLabel = activeProviderId === "opencode"
+        ? "OpenCode"
+        : (activeProviderId === "claude_code"
+          ? "Claude"
+          : (activeProviderId === "codex_cli"
+            ? "Codex"
+            : (activeProviderId === "chatgpt_web" ? "ChatGPT" : "Antigravity")));
     }
 
     const meta = document.createElement("div");

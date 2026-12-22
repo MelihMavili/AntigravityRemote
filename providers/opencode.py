@@ -59,7 +59,18 @@ def _normalize_opencode_message(raw: dict[str, Any], session_id: str) -> dict[st
     info = raw.get("info") if isinstance(raw.get("info"), dict) else raw
     parts = raw.get("parts") if isinstance(raw.get("parts"), list) else []
 
-    role = str(info.get("role") or raw.get("role") or "").lower()
+    if info.get("synthetic") is True or raw.get("synthetic") is True:
+        return None
+
+    role = str(
+        info.get("role")
+        or raw.get("role")
+        or raw.get("author")
+        or ""
+    ).lower()
+    if role == "system":
+        return None
+
     msg_id = str(info.get("id") or raw.get("id") or "")
     error_obj = info.get("error") or raw.get("error")
 
@@ -68,6 +79,10 @@ def _normalize_opencode_message(raw: dict[str, Any], session_id: str) -> dict[st
         text = raw["text"].strip()
     if not text and isinstance(raw.get("content"), str):
         text = raw["content"].strip()
+
+    # Filter out internal OpenCode server-restart synthetic prompts
+    if text.startswith("The server restarted while you were working."):
+        return None
 
     if error_obj:
         rec_type = "ERROR_MESSAGE"
@@ -86,10 +101,11 @@ def _normalize_opencode_message(raw: dict[str, Any], session_id: str) -> dict[st
         return None
 
     created_raw = (info.get("time") or {}).get("created") if isinstance(info.get("time"), dict) else None
+    created_ts = 0.0
     created_at = ""
     if isinstance(created_raw, (int, float)) and created_raw > 0:
-        ts = created_raw / 1000.0 if created_raw > 1e12 else float(created_raw)
-        created_at = datetime.fromtimestamp(ts).isoformat(timespec="seconds")
+        created_ts = created_raw / 1000.0 if created_raw > 1e12 else float(created_raw)
+        created_at = datetime.fromtimestamp(created_ts).isoformat(timespec="seconds")
     elif isinstance(info.get("created_at"), str):
         created_at = info["created_at"]
 
@@ -99,6 +115,7 @@ def _normalize_opencode_message(raw: dict[str, Any], session_id: str) -> dict[st
         "type": rec_type,
         "status": "DONE",
         "created_at": created_at,
+        "_ts": created_ts,
         "text": text,
         "tools": tools,
     }
@@ -131,6 +148,7 @@ class OpenCodeProvider(BaseProvider):
         self._stream_buffers: dict[str, str] = {}
         self._stream_tools: dict[str, list[str]] = {}
         self._pending_permissions: dict[str, dict[str, Any]] = {}
+        self._pending_questions: dict[str, dict[str, Any]] = {}
         self._health_task: asyncio.Task[None] | None = None
         self._sse_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
@@ -210,7 +228,35 @@ class OpenCodeProvider(BaseProvider):
                         "label": label,
                         "kind": kind,
                         "context": ctx,
-                        "action_id": f"{perm_id}:{reply_val}",
+                        "action_id": f"perm:{perm_id}:{reply_val}",
+                    }
+                )
+        for q_id, q_obj in self._pending_questions.items():
+            questions = q_obj.get("questions") if isinstance(q_obj.get("questions"), list) else []
+            first_q = questions[0] if questions and isinstance(questions[0], dict) else q_obj
+            q_text = str(
+                first_q.get("question")
+                or first_q.get("header")
+                or first_q.get("title")
+                or "Question from OpenCode"
+            )[:260]
+            options = first_q.get("options") if isinstance(first_q.get("options"), list) else []
+            for opt in options[:6]:
+                if isinstance(opt, dict):
+                    opt_label = str(opt.get("label") or opt.get("value") or "").strip()
+                else:
+                    opt_label = str(opt).strip()
+                if not opt_label:
+                    continue
+                lower = opt_label.lower()
+                kind = "reject" if any(k in lower for k in ("reddet", "reject", "deny", "cancel", "no")) else "approve"
+                actions.append(
+                    {
+                        "index": len(actions),
+                        "label": opt_label,
+                        "kind": kind,
+                        "context": q_text,
+                        "action_id": f"q:{q_id}:{opt_label}",
                     }
                 )
         return actions
@@ -265,8 +311,8 @@ class OpenCodeProvider(BaseProvider):
                             self.reachable = False
                             self.last_error = f"OpenCode did not return JSON at /api/info or /session (HTTP {v1_resp.status})"
 
-                # 2. Load most recent session if connected and not yet attached
-                if self.reachable and not self.active_session_id:
+                # 2. Sync active session & recent messages (2-way sync with OpenCode Web UI)
+                if self.reachable:
                     async with session.get(f"{self.api_base}/session") as s_resp:
                         if (
                             s_resp.status == 200
@@ -274,20 +320,43 @@ class OpenCodeProvider(BaseProvider):
                         ):
                             data = _unwrap_data(await s_resp.json())
                             if isinstance(data, list) and data:
-                                sessions = sorted(
-                                    [s for s in data if isinstance(s, dict) and s.get("id")],
+                                all_sessions = [s for s in data if isinstance(s, dict) and s.get("id")]
+                                self._collect_projects_from_sessions(all_sessions)
+                                filtered = all_sessions
+                                if self.selected_project:
+                                    proj_matches = [
+                                        s for s in all_sessions
+                                        if isinstance(s.get("location"), dict)
+                                        and str(s["location"].get("directory") or "").strip() == self.selected_project
+                                    ]
+                                    if proj_matches:
+                                        filtered = proj_matches
+                                filtered.sort(
                                     key=lambda s: (s.get("time") or {}).get("updated", 0)
                                     if isinstance(s.get("time"), dict)
                                     else 0,
                                     reverse=True,
                                 )
-                                if sessions:
-                                    self.active_session_id = str(sessions[0]["id"])
-                                    loc = (sessions[0].get("location") or {}).get("directory") if isinstance(sessions[0].get("location"), dict) else None
-                                    if loc and not self.selected_project:
-                                        self.selected_project = str(loc)
-                                    self._collect_projects_from_sessions(sessions)
-                                    await self._load_session_history(session, self.active_session_id)
+                                if filtered:
+                                    latest_sid = str(filtered[0]["id"])
+                                    switched = self.active_session_id is not None and latest_sid != self.active_session_id
+                                    if not self.active_session_id or switched:
+                                        self.active_session_id = latest_sid
+                                        loc = (filtered[0].get("location") or {}).get("directory") if isinstance(filtered[0].get("location"), dict) else None
+                                        if loc and not self.selected_project:
+                                            self.selected_project = str(loc)
+                                    await self._load_session_history(
+                                        session, self.active_session_id, emit_diff=not switched
+                                    )
+                                    if switched:
+                                        await self.emit(
+                                            {
+                                                "event": "conversation_switched",
+                                                "conversation_id": self.active_session_id,
+                                                "status": self.agent_status,
+                                                "messages": list(self.recent_messages),
+                                            }
+                                        )
                 if self.reachable and not self.available_models:
                     await self._refresh_models(session)
         except Exception as exc:
@@ -371,7 +440,7 @@ class OpenCodeProvider(BaseProvider):
         return self.selected_model
 
     async def _load_session_history(
-        self, session: aiohttp.ClientSession, session_id: str
+        self, session: aiohttp.ClientSession, session_id: str, *, emit_diff: bool = False
     ) -> None:
         try:
             async with session.get(f"{self.api_base}/session/{session_id}/message") as resp:
@@ -380,12 +449,31 @@ class OpenCodeProvider(BaseProvider):
                 data = _unwrap_data(await resp.json())
                 if not isinstance(data, list):
                     return
-                self.recent_messages = []
-                for item in data[-config.RECENT_HISTORY_LIMIT :]:
+                parsed: list[dict[str, Any]] = []
+                for item in data:
                     if isinstance(item, dict):
                         norm = _normalize_opencode_message(item, session_id)
                         if norm:
-                            self._upsert_message(norm)
+                            parsed.append(norm)
+                # Ensure chronological order
+                parsed.sort(key=lambda m: m.get("_ts", 0.0))
+                cleaned = [
+                    {k: v for k, v in m.items() if k != "_ts"}
+                    for m in parsed[-config.RECENT_HISTORY_LIMIT :]
+                ]
+                if not emit_diff:
+                    self.recent_messages = cleaned
+                    return
+
+                prev_map = {
+                    (m.get("step_index"), m.get("type")): m.get("text")
+                    for m in self.recent_messages
+                }
+                self.recent_messages = cleaned
+                for m in cleaned:
+                    k = (m.get("step_index"), m.get("type"))
+                    if prev_map.get(k) != m.get("text"):
+                        await self.emit({"event": "message", "data": m})
         except Exception as exc:
             logger.debug("Failed to load OpenCode history: %s", exc)
 
@@ -588,10 +676,45 @@ class OpenCodeProvider(BaseProvider):
                 (a for a in cached if a["label"].lower() == label.lower()), None
             )
             if not chosen:
-                raise RuntimeError("Permission prompt is no longer active")
+                raise RuntimeError("Action prompt is no longer active")
             action_id = str(chosen["action_id"])
 
-        perm_id, reply_val = action_id.split(":", 1)
+        parts = action_id.split(":", 2)
+        if len(parts) == 3 and parts[0] == "q":
+            _, q_id, answer_label = parts
+            q_obj = self._pending_questions.get(q_id) or {}
+            sid = str(q_obj.get("sessionID") or self.active_session_id or "")
+            timeout = aiohttp.ClientTimeout(total=10.0)
+            async with aiohttp.ClientSession(
+                timeout=timeout, auth=self._auth(), headers=self._json_headers()
+            ) as session:
+                q_endpoints: list[tuple[str, dict[str, Any]]] = []
+                if sid:
+                    q_endpoints.append(
+                        (f"{self.api_base}/session/{sid}/question/{q_id}/reply", {"answers": [[answer_label]]})
+                    )
+                q_endpoints.append(
+                    (f"{self.api_base}/question/{q_id}/reply", {"answers": [[answer_label]]})
+                )
+                last_err = "Failed to answer OpenCode question"
+                for url, body in q_endpoints:
+                    try:
+                        async with session.post(url, json=body) as resp:
+                            if resp.status in (200, 201, 204):
+                                self._pending_questions.pop(q_id, None)
+                                await self.emit(
+                                    {"event": "actions", "actions": self._build_action_buttons()}
+                                )
+                                return {"ok": True, "clicked": answer_label}
+                            last_err = f"HTTP {resp.status}: {(await resp.text())[:150]}"
+                    except Exception as exc:
+                        last_err = str(exc)
+                raise RuntimeError(last_err)
+
+        if len(parts) == 3 and parts[0] == "perm":
+            _, perm_id, reply_val = parts
+        else:
+            perm_id, reply_val = action_id.split(":", 1)
         perm_obj = self._pending_permissions.get(perm_id) or {}
         sid = str(perm_obj.get("sessionID") or self.active_session_id or "")
         timeout = aiohttp.ClientTimeout(total=10.0)
@@ -804,6 +927,35 @@ class OpenCodeProvider(BaseProvider):
                 self._pending_permissions.pop(perm_id, None)
                 await self.emit({"event": "actions", "actions": self._build_action_buttons()})
 
+        # --- Interactive Question requests (question.asked) ---
+        elif etype in {"question.asked", "session.question.asked"}:
+            inner = props.get("request") if isinstance(props.get("request"), dict) else props
+            q_id = str(
+                inner.get("requestID")
+                or inner.get("id")
+                or props.get("requestID")
+                or props.get("id")
+                or ""
+            )
+            if q_id:
+                merged = dict(props)
+                if isinstance(inner, dict):
+                    merged.update(inner)
+                self._pending_questions[q_id] = merged
+                await self.emit({"event": "actions", "actions": self._build_action_buttons()})
+        elif etype in {"question.replied", "session.question.replied", "question.rejected"}:
+            inner = props.get("request") if isinstance(props.get("request"), dict) else props
+            q_id = str(
+                inner.get("requestID")
+                or inner.get("id")
+                or props.get("requestID")
+                or props.get("id")
+                or ""
+            )
+            if q_id and q_id in self._pending_questions:
+                self._pending_questions.pop(q_id, None)
+                await self.emit({"event": "actions", "actions": self._build_action_buttons()})
+
     async def _health_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
@@ -813,7 +965,7 @@ class OpenCodeProvider(BaseProvider):
             except Exception:
                 pass
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=5.0)
+                await asyncio.wait_for(self._stop_event.wait(), timeout=2.0)
             except asyncio.TimeoutError:
                 pass
 

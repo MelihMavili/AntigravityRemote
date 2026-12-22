@@ -9,7 +9,7 @@
   <title>Antigravity Remote</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=8">
+  <link rel="stylesheet" href="/static/style.css?v=9">
 </head>
 <body>
   <div class="app-shell">
@@ -48,20 +48,6 @@
     <nav id="nav-menu" class="nav-menu hidden" role="menu" aria-label="Navigation menu">
       <div class="nav-section-label">Active Agent</div>
       <div id="provider-list" class="provider-list"></div>
-      <div id="model-picker-wrap" class="model-picker-wrap hidden">
-        <div class="nav-section-label">Model</div>
-        <select id="model-select" class="select-input model-select" aria-label="Select model">
-          <option value="">Default (auto)</option>
-        </select>
-      </div>
-      <div id="project-picker-wrap" class="model-picker-wrap hidden">
-        <div class="nav-section-label">Project Folder</div>
-        <select id="project-select" class="select-input model-select" aria-label="Select project folder"></select>
-        <form id="project-custom-form" class="project-custom-form">
-          <input id="project-custom-input" class="text-input model-select" type="text" placeholder="/path/to/project" aria-label="Custom project folder">
-          <button class="btn btn-secondary btn-sm" type="submit">Set</button>
-        </form>
-      </div>
       <div class="nav-divider"></div>
       <div class="nav-section-label">Views</div>
       <button class="nav-item active" data-tab="chat" role="menuitem" type="button">
@@ -98,6 +84,12 @@
       </section>
 
       <footer class="composer-wrap">
+        <div id="composer-controls" class="composer-controls hidden">
+          <select id="project-select" class="pill-select hidden" aria-label="Select project folder"></select>
+          <select id="model-select" class="pill-select hidden" aria-label="Select model">
+            <option value="">Model: Auto</option>
+          </select>
+        </div>
         <form id="prompt-form" class="composer" autocomplete="off">
           <textarea
             id="prompt-input"
@@ -228,6 +220,6 @@
     <div id="toast" class="toast hidden" role="status" aria-live="assertive"></div>
   </div>
 
-  <script src="/static/app.js?v=8" defer></script>
+  <script src="/static/app.js?v=9" defer></script>
 </body>
 </html>

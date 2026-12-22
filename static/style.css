@@ -713,9 +713,36 @@ body {
 .hidden { display: none !important; }
 
 .composer-wrap {
-  padding: 10px 12px max(12px, env(safe-area-inset-bottom));
+  padding: 8px 12px max(12px, env(safe-area-inset-bottom));
   background: rgba(11, 15, 23, 0.96);
   border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.composer-controls {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.pill-select {
+  flex: 1;
+  min-width: 0;
+  background: var(--surface);
+  color: #cbd5e1;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  text-overflow: ellipsis;
+}
+
+.pill-select:focus {
+  border-color: var(--accent);
 }
 
 .composer {
