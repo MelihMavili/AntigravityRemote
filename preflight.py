@@ -25,9 +25,23 @@ def _find_tailscale_exe() -> str | None:
     found = shutil.which("tailscale")
     if found:
         return found
-    default_win = Path(r"C:\Program Files\Tailscale\tailscale.exe")
-    if default_win.exists():
-        return str(default_win)
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        candidates = [Path(r"C:\Program Files\Tailscale\tailscale.exe")]
+    elif sys.platform == "darwin":
+        candidates = [
+            Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
+            Path("/opt/homebrew/bin/tailscale"),
+            Path("/usr/local/bin/tailscale"),
+        ]
+    else:
+        candidates = [
+            Path("/usr/bin/tailscale"),
+            Path("/usr/local/bin/tailscale"),
+        ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
     return None
 
 
@@ -151,7 +165,12 @@ def check_cdp_and_selectors() -> None:
             f"  [WARN] CDP is reachable ({health.get('targets_count')} target(s)), "
             "but selectors.json did not match any visible chat input."
         )
-        print("         Run '.venv\\Scripts\\python.exe inspect_cdp.py' to inspect and update selectors.json.")
+        inspect_cmd = (
+            ".venv\\Scripts\\python.exe inspect_cdp.py"
+            if sys.platform == "win32"
+            else "./.venv/bin/python inspect_cdp.py"
+        )
+        print(f"         Run '{inspect_cmd}' to inspect and update selectors.json.")
 
 
 def check_tailscale() -> None:
@@ -160,7 +179,7 @@ def check_tailscale() -> None:
     ts_exe = _find_tailscale_exe()
     if not ts_exe:
         print(
-            "  [WARN] 'tailscale' CLI not found. Install Tailscale for Windows "
+            "  [WARN] 'tailscale' CLI not found. Install Tailscale "
             "to access this panel privately from your phone."
         )
         return

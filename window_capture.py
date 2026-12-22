@@ -14,118 +14,119 @@ import ctypes
 import struct
 import sys
 import zlib
-from ctypes import wintypes
 from typing import Any
 
-if sys.platform != "win32":
-    raise RuntimeError("window_capture is only supported on Windows")
+IS_WINDOWS = sys.platform == "win32"
 
-user32 = ctypes.windll.user32
-gdi32 = ctypes.windll.gdi32
+if IS_WINDOWS:
+    from ctypes import wintypes
 
-# Make coordinates DPI-aware on Windows 10/11
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
-except Exception:
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+
+    # Make coordinates DPI-aware on Windows 10/11
     try:
-        user32.SetProcessDPIAware()
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
     except Exception:
-        pass
+        try:
+            user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
-# Win32 constants
-SRCCOPY = 0x00CC0020
-DIB_RGB_COLORS = 0
-BI_RGB = 0
-PW_RENDERFULLCONTENT = 0x00000002
-SM_CXSCREEN = 0
-SM_CYSCREEN = 1
+    # Win32 constants
+    SRCCOPY = 0x00CC0020
+    DIB_RGB_COLORS = 0
+    BI_RGB = 0
+    PW_RENDERFULLCONTENT = 0x00000002
+    SM_CXSCREEN = 0
+    SM_CYSCREEN = 1
 
-# Explicit 64-bit safe prototypes
-user32.GetDesktopWindow.restype = wintypes.HWND
-user32.GetWindowDC.argtypes = [wintypes.HWND]
-user32.GetWindowDC.restype = wintypes.HDC
-user32.GetDC.argtypes = [wintypes.HWND]
-user32.GetDC.restype = wintypes.HDC
-user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-user32.ReleaseDC.restype = ctypes.c_int
-user32.IsWindow.argtypes = [wintypes.HWND]
-user32.IsWindow.restype = wintypes.BOOL
-user32.IsWindowVisible.argtypes = [wintypes.HWND]
-user32.IsWindowVisible.restype = wintypes.BOOL
-user32.IsIconic.argtypes = [wintypes.HWND]
-user32.IsIconic.restype = wintypes.BOOL
-user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-user32.GetWindowTextLengthW.restype = ctypes.c_int
-user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-user32.GetWindowTextW.restype = ctypes.c_int
-user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-user32.GetWindowRect.restype = wintypes.BOOL
-user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
-user32.PrintWindow.restype = wintypes.BOOL
-user32.GetSystemMetrics.argtypes = [ctypes.c_int]
-user32.GetSystemMetrics.restype = ctypes.c_int
+    # Explicit 64-bit safe prototypes
+    user32.GetDesktopWindow.restype = wintypes.HWND
+    user32.GetWindowDC.argtypes = [wintypes.HWND]
+    user32.GetWindowDC.restype = wintypes.HDC
+    user32.GetDC.argtypes = [wintypes.HWND]
+    user32.GetDC.restype = wintypes.HDC
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    user32.PrintWindow.restype = wintypes.BOOL
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
 
-gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
-gdi32.CreateCompatibleDC.restype = wintypes.HDC
-gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
-gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
-gdi32.SelectObject.restype = wintypes.HGDIOBJ
-gdi32.BitBlt.argtypes = [
-    wintypes.HDC,
-    ctypes.c_int,
-    ctypes.c_int,
-    ctypes.c_int,
-    ctypes.c_int,
-    wintypes.HDC,
-    ctypes.c_int,
-    ctypes.c_int,
-    wintypes.DWORD,
-]
-gdi32.BitBlt.restype = wintypes.BOOL
-gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-gdi32.DeleteObject.restype = wintypes.BOOL
-gdi32.DeleteDC.argtypes = [wintypes.HDC]
-gdi32.DeleteDC.restype = wintypes.BOOL
-
-
-class BITMAPINFOHEADER(ctypes.Structure):
-    _fields_ = [
-        ("biSize", wintypes.DWORD),
-        ("biWidth", wintypes.LONG),
-        ("biHeight", wintypes.LONG),
-        ("biPlanes", wintypes.WORD),
-        ("biBitCount", wintypes.WORD),
-        ("biCompression", wintypes.DWORD),
-        ("biSizeImage", wintypes.DWORD),
-        ("biXPelsPerMeter", wintypes.LONG),
-        ("biYPelsPerMeter", wintypes.LONG),
-        ("biClrUsed", wintypes.DWORD),
-        ("biClrImportant", wintypes.DWORD),
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    gdi32.BitBlt.argtypes = [
+        wintypes.HDC,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.HDC,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.DWORD,
     ]
+    gdi32.BitBlt.restype = wintypes.BOOL
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteObject.restype = wintypes.BOOL
+    gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    gdi32.DeleteDC.restype = wintypes.BOOL
 
 
-class BITMAPINFO(ctypes.Structure):
-    _fields_ = [
-        ("bmiHeader", BITMAPINFOHEADER),
-        ("bmiColors", wintypes.DWORD * 3),
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wintypes.DWORD),
+            ("biWidth", wintypes.LONG),
+            ("biHeight", wintypes.LONG),
+            ("biPlanes", wintypes.WORD),
+            ("biBitCount", wintypes.WORD),
+            ("biCompression", wintypes.DWORD),
+            ("biSizeImage", wintypes.DWORD),
+            ("biXPelsPerMeter", wintypes.LONG),
+            ("biYPelsPerMeter", wintypes.LONG),
+            ("biClrUsed", wintypes.DWORD),
+            ("biClrImportant", wintypes.DWORD),
+        ]
+
+
+    class BITMAPINFO(ctypes.Structure):
+        _fields_ = [
+            ("bmiHeader", BITMAPINFOHEADER),
+            ("bmiColors", wintypes.DWORD * 3),
+        ]
+
+
+    gdi32.GetDIBits.argtypes = [
+        wintypes.HDC,
+        wintypes.HBITMAP,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        ctypes.POINTER(BITMAPINFO),
+        wintypes.UINT,
     ]
+    gdi32.GetDIBits.restype = ctypes.c_int
 
-
-gdi32.GetDIBits.argtypes = [
-    wintypes.HDC,
-    wintypes.HBITMAP,
-    wintypes.UINT,
-    wintypes.UINT,
-    ctypes.c_void_p,
-    ctypes.POINTER(BITMAPINFO),
-    wintypes.UINT,
-]
-gdi32.GetDIBits.restype = ctypes.c_int
-
-_ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-user32.EnumWindows.argtypes = [_ENUM_WINDOWS_PROC, wintypes.LPARAM]
-user32.EnumWindows.restype = wintypes.BOOL
+    _ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [_ENUM_WINDOWS_PROC, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
 
 _IGNORED_TITLES = {
     "Program Manager",
@@ -191,6 +192,8 @@ def _bitmap_to_png(mem_dc: int, hbitmap: int, width: int, height: int) -> bytes:
 
 def list_windows() -> list[dict[str, Any]]:
     """List visible top-level desktop windows with non-empty titles."""
+    if not IS_WINDOWS:
+        return []
     windows: list[dict[str, Any]] = []
 
     def _callback(hwnd: int, _lparam: int) -> bool:
@@ -229,6 +232,10 @@ def list_windows() -> list[dict[str, Any]]:
 
 def capture_window(hwnd: int) -> bytes:
     """Capture a specific Windows desktop window by HWND as PNG bytes."""
+    if not IS_WINDOWS:
+        raise NotImplementedError(
+            "Desktop window capture is currently Windows-only; use Antigravity IDE (CDP) on Linux/macOS."
+        )
     if not isinstance(hwnd, int) or hwnd <= 0:
         raise ValueError("Invalid window handle (hwnd)")
     if not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd):
@@ -267,6 +274,10 @@ def capture_window(hwnd: int) -> bytes:
 
 def capture_fullscreen() -> bytes:
     """Capture the primary Windows desktop monitor as PNG bytes."""
+    if not IS_WINDOWS:
+        raise NotImplementedError(
+            "Full desktop capture is currently Windows-only; use Antigravity IDE (CDP) on Linux/macOS."
+        )
     width = int(user32.GetSystemMetrics(SM_CXSCREEN))
     height = int(user32.GetSystemMetrics(SM_CYSCREEN))
     if width <= 0 or height <= 0:

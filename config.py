@@ -6,6 +6,9 @@ strictly to 127.0.0.1. Never change these hosts to 0.0.0.0 or a LAN IP.
 
 from __future__ import annotations
 
+import os
+import shutil
+import sys
 from pathlib import Path
 
 # Strict localhost bindings (NON-NEGOTIABLE)
@@ -26,21 +29,54 @@ PID_FILE: Path = LOG_DIR / "server.pid"
 REPORTS_DIR: Path = PROJECT_DIR / "reports"
 SCREENSHOTS_DIR: Path = REPORTS_DIR / "screenshots"
 
-# Antigravity transcript roots
+# Antigravity transcript roots (same layout on Windows, macOS, and Linux)
 BRAIN_DIRS: list[Path] = [
     Path.home() / ".gemini" / "antigravity" / "brain",
     Path.home() / ".gemini" / "antigravity-ide" / "brain",
 ]
 
-# Discovered Antigravity IDE executable on this Windows machine
-ANTIGRAVITY_EXE: Path = (
-    Path.home()
-    / "AppData"
-    / "Local"
-    / "Programs"
-    / "Antigravity IDE"
-    / "Antigravity IDE.exe"
-)
+
+def detect_antigravity_executable() -> Path | None:
+    """Locate Antigravity IDE executable on Windows, macOS, or Linux."""
+    override = os.environ.get("ANTIGRAVITY_IDE_BIN", "").strip()
+    if override:
+        p = Path(override).expanduser()
+        if p.exists():
+            return p
+
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
+        candidates = [
+            local_app / "Programs" / "Antigravity IDE" / "Antigravity IDE.exe",
+            local_app / "Programs" / "Antigravity" / "Antigravity.exe",
+        ]
+    elif sys.platform == "darwin":
+        candidates = [
+            Path("/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE"),
+            Path("/Applications/Antigravity.app/Contents/MacOS/Antigravity"),
+            Path.home() / "Applications" / "Antigravity IDE.app" / "Contents" / "MacOS" / "Antigravity IDE",
+            Path.home() / "Applications" / "Antigravity.app" / "Contents" / "MacOS" / "Antigravity",
+        ]
+    else:
+        for name in ("antigravity-ide", "antigravity"):
+            found = shutil.which(name)
+            if found:
+                return Path(found)
+        candidates = [
+            Path("/usr/bin/antigravity-ide"),
+            Path("/usr/bin/antigravity"),
+            Path("/opt/Antigravity IDE/antigravity-ide"),
+            Path.home() / ".local" / "bin" / "antigravity-ide",
+        ]
+
+    for c in candidates:
+        if c.exists():
+            return c
+    return None
+
+
+ANTIGRAVITY_EXE: Path | None = detect_antigravity_executable()
 
 # Watcher and UI tuning
 RECENT_HISTORY_LIMIT: int = 40

@@ -2,7 +2,7 @@
 
 > **Language:** English | [Türkçe](README.tr.md)
 
-Lightweight, security-first, self-hosted remote monitoring and control web panel for Antigravity IDE on Windows 11, accessed exclusively over your private Tailscale network (`tailscale serve`).
+Lightweight, security-first, self-hosted remote monitoring and control web panel for Antigravity IDE on **Windows 11, macOS, and Linux**, accessed exclusively over your private Tailscale network (`tailscale serve`).
 
 ## Features
 
@@ -16,7 +16,7 @@ Lightweight, security-first, self-hosted remote monitoring and control web panel
 - **Standalone Visual HTML Reports (`Reports` tab):** Generate and archive self-contained dark-mode HTML reports bundling captured screenshots, `git diff --stat`, and recent session activity — viewable in-browser or downloadable as a single `.html` file.
 - **Mobile-First Dark PWA:** Clean, zero-CDN web interface with `manifest.json` so you can "Add to Home Screen" on Android.
 - **Automatic Startup Security Gate (`preflight.py`):** Runs `pip-audit -r requirements.txt` before launch (aborts if any CVE is found), verifies strict `127.0.0.1` binding, and checks CDP selectors & Tailscale status.
-- **One-Click Windows Launchers:** Background windowless startup (`pythonw.exe`) and safe process-targeted shutdown.
+- **One-Click Launchers:** Windows `.bat` launchers (`pythonw.exe`) and Linux/macOS shell scripts (`install.sh`, `start.sh`, `stop.sh`) with safe process-targeted shutdown.
 
 ## Security Model
 
@@ -26,11 +26,13 @@ Lightweight, security-first, self-hosted remote monitoring and control web panel
 
 ## Prerequisites
 
-- Windows 11 with **Python 3.11+** installed (`Add python.exe to PATH` enabled)
-- **Antigravity IDE** installed on Windows
-- **Tailscale** installed on both your Windows PC and your phone, signed into the **same account**, with **MagicDNS** and **HTTPS Certificates** enabled in the Tailscale Admin Console
+- **Windows 11, macOS, or Linux** with **Python 3.11+** installed
+- **Antigravity IDE** installed
+- **Tailscale** installed on both your computer and your phone, signed into the **same account**, with **MagicDNS** and **HTTPS Certificates** enabled in the Tailscale Admin Console
 
-## One-Click Installation (Windows 11)
+## Installation
+
+### Option A — Windows 11 (One-Click)
 
 1. **Download or clone this repository:**
    ```powershell
@@ -40,21 +42,35 @@ Lightweight, security-first, self-hosted remote monitoring and control web panel
    *(Or click **Code → Download ZIP** on GitHub and extract it to a folder of your choice.)*
 
 2. **Run the installer:**
-   Double-click **`install.bat`**. It automatically:
-   - Creates an isolated `.venv` and installs the pinned packages from `requirements.txt` + `pip-audit`
-   - Generates your personalized `Antigravity_Remote_Baslat.bat` and `Antigravity_Remote_Durdur.bat` with your folder path
-   - Offers to copy both launchers to your Desktop
-   - Enables `tailscale serve --bg http://127.0.0.1:8765` and displays your private `https://<device>.<tailnet>.ts.net/` URL
-   - Runs `preflight.py` to verify security and health
+   Double-click **`install.bat`**. It automatically creates `.venv`, installs pinned dependencies + `pip-audit`, generates your local `.bat` launchers, optionally copies them to your Desktop, enables `tailscale serve`, and runs `preflight.py`.
 
-3. **Launch:**
-   - Close Antigravity IDE if it is already open (without the debug port).
-   - Double-click **`Antigravity_Remote_Baslat.bat`** (on your Desktop or in the project folder).
+3. **Launch & Stop:**
+   - Close Antigravity IDE if it is open without the debug port, then double-click **`Antigravity_Remote_Baslat.bat`**.
+   - Stop anytime with **`Antigravity_Remote_Durdur.bat`**.
 
-4. **Open on your phone:**
+### Option B — Linux & macOS
+
+1. **Clone and install:**
+   ```bash
+   git clone https://github.com/MelihMavili/AntigravityRemote.git
+   cd AntigravityRemote
+   chmod +x install.sh start.sh stop.sh
+   ./install.sh
+   ```
+
+2. **Launch & Stop:**
+   ```bash
+   ./start.sh   # Runs preflight.py, launches IDE with CDP if closed, starts server in background
+   ./stop.sh    # Cleanly stops only Antigravity Remote's background server
+   ```
+   *(If Antigravity IDE is installed in a custom path or AppImage on Linux, set `export ANTIGRAVITY_IDE_BIN=/path/to/antigravity-ide` before running `./start.sh`.)*
+
+3. **Open on your phone:**
    - Make sure Tailscale is connected on your phone.
-   - Open your private `https://<device>.<tailnet>.ts.net/` URL in Chrome.
+   - Open your private `https://<device>.<tailnet>.ts.net/` URL in Chrome/Safari.
    - Tap **Add to Home Screen** to install as a dark-mode PWA.
+
+*(Note: Win32 external desktop window capture is currently Windows-only; live chat, prompt injection, remote approvals, IDE CDP capture, visual reports, and local web app preview work across Windows, macOS, and Linux.)*
 
 ## Updating Selectors After an IDE Update
 
