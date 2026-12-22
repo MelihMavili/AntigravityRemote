@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import shutil
+import sys
 from datetime import datetime
 from typing import Any
 
@@ -56,7 +57,11 @@ class CodexCLIProvider(BaseProvider):
         if self._bin_override:
             return list(self._bin_override)
         self.bin_path = _find_codex_bin()
-        return [self.bin_path] if self.bin_path else None
+        if not self.bin_path:
+            return None
+        if sys.platform == "win32" and self.bin_path.lower().endswith((".cmd", ".bat")):
+            return ["cmd.exe", "/c", self.bin_path]
+        return [self.bin_path]
 
     def public_health(self) -> dict[str, Any]:
         prefix = self._resolve_cmd_prefix()
