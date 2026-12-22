@@ -48,6 +48,7 @@ class ClaudeCodeProvider(BaseProvider):
         self.bin_path: str | None = None
         self.agent_status: str = "IDLE"
         self.session_id: str | None = None
+        self.selected_model: str = ""
         self.recent_messages: list[dict[str, Any]] = []
         self._proc: asyncio.subprocess.Process | None = None
         self._run_task: asyncio.Task[None] | None = None
@@ -131,6 +132,20 @@ class ClaudeCodeProvider(BaseProvider):
             return {"ok": True, "clicked": label}
         raise RuntimeError("No running Claude Code process to stop")
 
+    async def list_models(self) -> list[dict[str, str]]:
+        return [
+            {"id": "sonnet", "label": "Claude Sonnet"},
+            {"id": "opus", "label": "Claude Opus"},
+            {"id": "haiku", "label": "Claude Haiku"},
+        ]
+
+    def get_selected_model(self) -> str:
+        return self.selected_model
+
+    async def set_model(self, model_id: str) -> str:
+        self.selected_model = model_id.strip()
+        return self.selected_model
+
     async def send_prompt(self, prompt_text: str) -> dict[str, Any]:
         text = prompt_text.strip()
         if not text:
@@ -160,6 +175,8 @@ class ClaudeCodeProvider(BaseProvider):
         await self.emit({"event": "status", "status": "RUNNING"})
 
         args = [*prefix, "-p", "--verbose", "--output-format", "stream-json"]
+        if self.selected_model:
+            args.extend(["--model", self.selected_model])
         if self.session_id:
             args.extend(["--resume", self.session_id])
         args.append(text)

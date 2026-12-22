@@ -186,6 +186,20 @@ body {
 .prov-dot-ok { background: var(--ok); }
 .prov-dot-off { background: var(--err); }
 
+.model-picker-wrap {
+  padding: 2px 6px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.model-select {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  font-size: 13px;
+}
+
 .brand-text {
   min-width: 0;
 }

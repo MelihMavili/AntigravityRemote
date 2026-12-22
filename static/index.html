@@ -9,7 +9,7 @@
   <title>Antigravity Remote</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="stylesheet" href="/static/style.css?v=7">
 </head>
 <body>
   <div class="app-shell">
@@ -48,6 +48,12 @@
     <nav id="nav-menu" class="nav-menu hidden" role="menu" aria-label="Navigation menu">
       <div class="nav-section-label">Active Agent</div>
       <div id="provider-list" class="provider-list"></div>
+      <div id="model-picker-wrap" class="model-picker-wrap hidden">
+        <div class="nav-section-label">Model</div>
+        <select id="model-select" class="select-input model-select" aria-label="Select model">
+          <option value="">Default (auto)</option>
+        </select>
+      </div>
       <div class="nav-divider"></div>
       <div class="nav-section-label">Views</div>
       <button class="nav-item active" data-tab="chat" role="menuitem" type="button">
@@ -214,6 +220,6 @@
     <div id="toast" class="toast hidden" role="status" aria-live="assertive"></div>
   </div>
 
-  <script src="/static/app.js?v=6" defer></script>
+  <script src="/static/app.js?v=7" defer></script>
 </body>
 </html>

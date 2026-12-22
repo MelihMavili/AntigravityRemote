@@ -22,6 +22,13 @@ from providers.base import BaseProvider, EventCallback
 logger = logging.getLogger("antigravity_remote.provider.opencode")
 
 
+def _unwrap_data(payload: Any) -> Any:
+    """Unwrap OpenCode v2 {'data': ...} envelope while preserving v1 bare payloads."""
+    if isinstance(payload, dict) and "data" in payload:
+        return payload["data"]
+    return payload
+
+
 def _extract_message_text(parts: Any) -> tuple[str, list[str]]:
     """Extract display text and tool names from OpenCode message parts."""
     if not isinstance(parts, list):
@@ -116,6 +123,8 @@ class OpenCodeProvider(BaseProvider):
         self.last_error: str | None = "Not checked yet"
         self.agent_status: str = "IDLE"
         self.active_session_id: str | None = None
+        self.selected_model: str = ""
+        self.available_models: list[dict[str, str]] = []
         self.recent_messages: list[dict[str, Any]] = []
         self._pending_permissions: dict[str, dict[str, Any]] = {}
         self._health_task: asyncio.Task[None] | None = None
@@ -251,7 +260,7 @@ class OpenCodeProvider(BaseProvider):
                             s_resp.status == 200
                             and "application/json" in (s_resp.headers.get("Content-Type") or "").lower()
                         ):
-                            data = await s_resp.json()
+                            data = _unwrap_data(await s_resp.json())
                             if isinstance(data, list) and data:
                                 sessions = sorted(
                                     [s for s in data if isinstance(s, dict) and s.get("id")],
@@ -263,6 +272,8 @@ class OpenCodeProvider(BaseProvider):
                                 if sessions:
                                     self.active_session_id = str(sessions[0]["id"])
                                     await self._load_session_history(session, self.active_session_id)
+                if self.reachable and not self.available_models:
+                    await self._refresh_models(session)
         except Exception as exc:
             self.reachable = False
             self.last_error = (
@@ -275,6 +286,74 @@ class OpenCodeProvider(BaseProvider):
             await self.emit({"event": "cdp_status", "cdp": curr})
         return curr
 
+    async def _refresh_models(self, session: aiohttp.ClientSession) -> list[dict[str, str]]:
+        """Discover available OpenCode models from /api/model or /api/provider."""
+        found: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for url in (f"{self.api_base}/model", f"{self.api_base}/provider"):
+            try:
+                async with session.get(url) as resp:
+                    if resp.status != 200 or "application/json" not in (resp.headers.get("Content-Type") or "").lower():
+                        continue
+                    data = _unwrap_data(await resp.json())
+                    if isinstance(data, list):
+                        for item in data:
+                            if not isinstance(item, dict):
+                                continue
+                            # Direct model entry
+                            pid = str(item.get("providerID") or item.get("provider") or "")
+                            mid = str(item.get("modelID") or item.get("id") or "")
+                            name = str(item.get("name") or mid)
+                            if pid and mid and url.endswith("/model"):
+                                key = f"{pid}/{mid}"
+                                if key not in seen:
+                                    seen.add(key)
+                                    found.append({"id": key, "label": f"{name} ({pid})"})
+                            # Nested models inside provider entry
+                            models_field = item.get("models")
+                            prov_id = str(item.get("id") or pid)
+                            if isinstance(models_field, dict):
+                                for m_key, m_val in models_field.items():
+                                    m_name = str((m_val or {}).get("name") or m_key) if isinstance(m_val, dict) else str(m_key)
+                                    full_id = f"{prov_id}/{m_key}"
+                                    if full_id not in seen:
+                                        seen.add(full_id)
+                                        found.append({"id": full_id, "label": f"{m_name} ({prov_id})"})
+                            elif isinstance(models_field, list):
+                                for m_val in models_field:
+                                    if isinstance(m_val, dict) and m_val.get("id"):
+                                        m_id = str(m_val["id"])
+                                        m_name = str(m_val.get("name") or m_id)
+                                        full_id = f"{prov_id}/{m_id}"
+                                        if full_id not in seen:
+                                            seen.add(full_id)
+                                            found.append({"id": full_id, "label": f"{m_name} ({prov_id})"})
+            except Exception:
+                continue
+            if found:
+                break
+        self.available_models = found[:80]
+        return self.available_models
+
+    async def list_models(self) -> list[dict[str, str]]:
+        if self.reachable and not self.available_models:
+            timeout = aiohttp.ClientTimeout(total=3.0)
+            try:
+                async with aiohttp.ClientSession(
+                    timeout=timeout, auth=self._auth(), headers=self._json_headers()
+                ) as session:
+                    await self._refresh_models(session)
+            except Exception:
+                pass
+        return list(self.available_models)
+
+    def get_selected_model(self) -> str:
+        return self.selected_model
+
+    async def set_model(self, model_id: str) -> str:
+        self.selected_model = model_id.strip()
+        return self.selected_model
+
     async def _load_session_history(
         self, session: aiohttp.ClientSession, session_id: str
     ) -> None:
@@ -282,7 +361,7 @@ class OpenCodeProvider(BaseProvider):
             async with session.get(f"{self.api_base}/session/{session_id}/message") as resp:
                 if resp.status != 200 or "application/json" not in (resp.headers.get("Content-Type") or "").lower():
                     return
-                data = await resp.json()
+                data = _unwrap_data(await resp.json())
                 if not isinstance(data, list):
                     return
                 self.recent_messages = []
@@ -300,7 +379,7 @@ class OpenCodeProvider(BaseProvider):
         # Check existing sessions first
         async with session.get(f"{self.api_base}/session") as resp:
             if resp.status == 200 and "application/json" in (resp.headers.get("Content-Type") or "").lower():
-                data = await resp.json()
+                data = _unwrap_data(await resp.json())
                 if isinstance(data, list) and data:
                     first = next((s for s in data if isinstance(s, dict) and s.get("id")), None)
                     if first:
@@ -310,10 +389,17 @@ class OpenCodeProvider(BaseProvider):
         async with session.post(f"{self.api_base}/session", json={}) as resp:
             if resp.status not in (200, 201):
                 raise RuntimeError(f"Failed to create OpenCode session (HTTP {resp.status})")
-            created = await resp.json()
-            sid = str(created.get("id") or "")
+            created = _unwrap_data(await resp.json())
+            sid = ""
+            if isinstance(created, dict):
+                sid = str(
+                    created.get("id")
+                    or created.get("sessionID")
+                    or (created.get("session") or {}).get("id")
+                    or ""
+                )
             if not sid:
-                raise RuntimeError("OpenCode did not return a session ID")
+                raise RuntimeError(f"OpenCode did not return a session ID (payload={str(created)[:120]})")
             self.active_session_id = sid
             await self.emit(
                 {
@@ -341,7 +427,10 @@ class OpenCodeProvider(BaseProvider):
             except aiohttp.ClientError as exc:
                 raise ConnectionError(f"OpenCode server not reachable: {exc}") from exc
 
-            payload = {"parts": [{"type": "text", "text": text}]}
+            payload: dict[str, Any] = {"parts": [{"type": "text", "text": text}]}
+            if self.selected_model and "/" in self.selected_model:
+                prov_id, mod_id = self.selected_model.split("/", 1)
+                payload["model"] = {"providerID": prov_id, "modelID": mod_id}
             endpoints = [
                 (f"{self.api_base}/session/{sid}/prompt_async", "opencode_prompt_async"),
                 (f"{self.api_base}/session/{sid}/prompt", "opencode_prompt"),

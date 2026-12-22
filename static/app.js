@@ -19,6 +19,8 @@
   const navMenu = document.getElementById("nav-menu");
   const navBackdrop = document.getElementById("nav-backdrop");
   const providerListEl = document.getElementById("provider-list");
+  const modelPickerWrap = document.getElementById("model-picker-wrap");
+  const modelSelectEl = document.getElementById("model-select");
   const navItems = Array.from(document.querySelectorAll(".nav-item"));
   const menuActionDot = document.getElementById("menu-action-dot");
   const navActionBadge = document.getElementById("nav-action-badge");
@@ -201,6 +203,52 @@
       pageTitleEl.textContent = activeProviderId === "antigravity" ? "Antigravity Remote" : `${activeProviderName}`;
     }
     inputEl.placeholder = `Send a prompt to ${activeProviderName}...`;
+  }
+
+  async function loadModels() {
+    if (!modelPickerWrap || !modelSelectEl) return;
+    try {
+      const resp = await fetch("/api/models");
+      const data = await resp.json();
+      const models = data.models || [];
+      if (models.length === 0) {
+        modelPickerWrap.classList.add("hidden");
+        return;
+      }
+      modelPickerWrap.classList.remove("hidden");
+      modelSelectEl.innerHTML = "";
+      const defOpt = document.createElement("option");
+      defOpt.value = "";
+      defOpt.textContent = "Default (auto)";
+      modelSelectEl.appendChild(defOpt);
+      for (const m of models) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.label || m.id;
+        modelSelectEl.appendChild(opt);
+      }
+      modelSelectEl.value = data.selected || "";
+    } catch {
+      modelPickerWrap.classList.add("hidden");
+    }
+  }
+
+  if (modelSelectEl) {
+    modelSelectEl.addEventListener("change", async () => {
+      try {
+        const resp = await fetch("/api/model", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: modelSelectEl.value }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok) {
+          showToast(`Model: ${data.selected || "Default (auto)"}`, "ok");
+        }
+      } catch (err) {
+        showToast(`Network error: ${err.message}`, "error");
+      }
+    });
   }
 
   function setCdpStatus(cdp) {
@@ -780,6 +828,7 @@
 
       if (payload.event === "init") {
         if (payload.providers) renderProviders(payload.providers, payload.provider);
+        loadModels();
         setConversationId(payload.conversation_id);
         setAgentStatus(payload.status);
         setCdpStatus(payload.cdp);

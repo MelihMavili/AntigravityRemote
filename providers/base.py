@@ -58,3 +58,15 @@ class BaseProvider(ABC):
         self, label: str, index: int = 0, action_id: str | None = None
     ) -> dict[str, Any]:
         """Approve or reject a pending action."""
+
+    async def list_models(self) -> list[dict[str, str]]:
+        """Optional: return available models [{id, label}] for this provider."""
+        return []
+
+    def get_selected_model(self) -> str:
+        """Optional: return currently selected model id (empty string = default)."""
+        return ""
+
+    async def set_model(self, model_id: str) -> str:
+        """Optional: select active model id for subsequent prompts."""
+        return ""

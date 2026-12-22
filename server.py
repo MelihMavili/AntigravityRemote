@@ -327,6 +327,31 @@ def build_app(
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
+    async def api_models(_request: web.Request) -> web.Response:
+        prov = state.active_provider
+        models = await prov.list_models()
+        return web.json_response(
+            {
+                "ok": True,
+                "provider": prov.id,
+                "selected": prov.get_selected_model(),
+                "models": models,
+            }
+        )
+
+    async def api_set_model(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response(
+                {"ok": False, "error": "Invalid JSON request body"}, status=400
+            )
+        model_id = str(body.get("model") or "").strip()
+        prov = state.active_provider
+        selected = await prov.set_model(model_id)
+        logger.info("[%s] Selected model: %r", prov.id, selected or "default")
+        return web.json_response({"ok": True, "provider": prov.id, "selected": selected})
+
     async def api_history(_request: web.Request) -> web.Response:
         prov = state.active_provider
         snap = prov.snapshot()
@@ -677,6 +702,8 @@ def build_app(
     app.router.add_get("/api/status", api_status)
     app.router.add_get("/api/providers", api_providers)
     app.router.add_post("/api/provider", api_switch_provider)
+    app.router.add_get("/api/models", api_models)
+    app.router.add_post("/api/model", api_set_model)
     app.router.add_get("/api/history", api_history)
     app.router.add_post("/api/send", api_send)
     app.router.add_get("/api/actions", api_actions)

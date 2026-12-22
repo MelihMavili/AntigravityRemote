@@ -48,6 +48,7 @@ class CodexCLIProvider(BaseProvider):
         self.bin_path: str | None = None
         self.agent_status: str = "IDLE"
         self.thread_id: str | None = None
+        self.selected_model: str = ""
         self.recent_messages: list[dict[str, Any]] = []
         self._proc: asyncio.subprocess.Process | None = None
         self._run_task: asyncio.Task[None] | None = None
@@ -131,6 +132,21 @@ class CodexCLIProvider(BaseProvider):
             return {"ok": True, "clicked": label}
         raise RuntimeError("No running Codex CLI process to stop")
 
+    async def list_models(self) -> list[dict[str, str]]:
+        return [
+            {"id": "gpt-5.3-codex", "label": "GPT-5.3 Codex"},
+            {"id": "o3", "label": "OpenAI o3"},
+            {"id": "o4-mini", "label": "OpenAI o4-mini"},
+            {"id": "gpt-4.1", "label": "GPT-4.1"},
+        ]
+
+    def get_selected_model(self) -> str:
+        return self.selected_model
+
+    async def set_model(self, model_id: str) -> str:
+        self.selected_model = model_id.strip()
+        return self.selected_model
+
     async def send_prompt(self, prompt_text: str) -> dict[str, Any]:
         text = prompt_text.strip()
         if not text:
@@ -159,10 +175,11 @@ class CodexCLIProvider(BaseProvider):
         await self.emit({"event": "message", "data": user_msg})
         await self.emit({"event": "status", "status": "RUNNING"})
 
+        model_args = ["--model", self.selected_model] if self.selected_model else []
         if self.thread_id:
-            args = [*prefix, "exec", "resume", self.thread_id, "--json", text]
+            args = [*prefix, "exec", "resume", self.thread_id, *model_args, "--json", text]
         else:
-            args = [*prefix, "exec", "--json", text]
+            args = [*prefix, "exec", *model_args, "--json", text]
 
         self._run_task = asyncio.create_task(
             self._execute_cli(args, self._turn_seq), name="codex-cli-run"
