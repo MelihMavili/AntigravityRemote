@@ -186,10 +186,18 @@ class OpenCodeProvider(BaseProvider):
     def _build_action_buttons(self) -> list[dict[str, Any]]:
         actions: list[dict[str, Any]] = []
         for perm_id, perm in self._pending_permissions.items():
-            title = str(perm.get("title") or perm.get("permission") or "Permission required")
-            patterns = perm.get("patterns") or perm.get("pattern") or ""
+            title = str(
+                perm.get("title")
+                or perm.get("permission")
+                or perm.get("tool")
+                or perm.get("action")
+                or "Permission required"
+            )
+            patterns = perm.get("patterns") or perm.get("pattern") or perm.get("metadata") or ""
             if isinstance(patterns, list):
                 patterns = ", ".join(str(x) for x in patterns)
+            elif isinstance(patterns, dict):
+                patterns = str(patterns.get("command") or patterns.get("path") or "")
             ctx = f"{title}: {patterns}".strip(": ")[:280]
             for label, kind, reply_val in (
                 ("Allow once", "approve", "once"),
@@ -626,7 +634,15 @@ class OpenCodeProvider(BaseProvider):
             return
 
         etype = str(evt.get("type") or "")
-        props = evt.get("properties") if isinstance(evt.get("properties"), dict) else evt
+        props = (
+            evt.get("properties")
+            if isinstance(evt.get("properties"), dict)
+            else (
+                evt.get("data")
+                if isinstance(evt.get("data"), dict)
+                else (evt.get("payload") if isinstance(evt.get("payload"), dict) else evt)
+            )
+        )
 
         # --- OpenCode v2 execution lifecycle ---
         if etype == "session.execution.started":
@@ -757,12 +773,33 @@ class OpenCodeProvider(BaseProvider):
 
         # --- Permission requests (v1 & v2) ---
         elif etype in {"permission.updated", "permission.asked", "session.permission.asked"}:
-            perm_id = str(props.get("requestID") or props.get("id") or "")
+            inner = props.get("request") if isinstance(props.get("request"), dict) else props
+            perm_id = str(
+                inner.get("requestID")
+                or inner.get("permissionID")
+                or inner.get("id")
+                or props.get("requestID")
+                or props.get("id")
+                or ""
+            )
             if perm_id:
-                self._pending_permissions[perm_id] = props
+                merged = dict(props)
+                if isinstance(inner, dict):
+                    merged.update(inner)
+                logger.info("OpenCode permission asked: id=%s keys=%s", perm_id, sorted(merged.keys()))
+                self._pending_permissions[perm_id] = merged
                 await self.emit({"event": "actions", "actions": self._build_action_buttons()})
         elif etype in {"permission.replied", "session.permission.replied"}:
-            perm_id = str(props.get("requestID") or props.get("permissionID") or props.get("id") or "")
+            inner = props.get("request") if isinstance(props.get("request"), dict) else props
+            perm_id = str(
+                inner.get("requestID")
+                or inner.get("permissionID")
+                or inner.get("id")
+                or props.get("requestID")
+                or props.get("permissionID")
+                or props.get("id")
+                or ""
+            )
             if perm_id and perm_id in self._pending_permissions:
                 self._pending_permissions.pop(perm_id, None)
                 await self.emit({"event": "actions", "actions": self._build_action_buttons()})
