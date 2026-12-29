@@ -456,6 +456,8 @@
     });
     // Safe http/https markdown links [label](https://...)
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    // Local file:/// markdown links [filename](file:///...) -> clean inline code badge
+    s = s.replace(/\[([^\]]+)\]\(file:\/\/\/[^)\s]+\)/g, "<code>$1</code>");
     // Bold **text**
     s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
     // Italic *text*
@@ -1051,6 +1053,10 @@
         setAgentStatus(payload.status);
       } else if (payload.event === "cdp_status") {
         setCdpStatus(payload.cdp);
+        if (payload.cdp && payload.cdp.ready) {
+          loadModels();
+          loadProjects();
+        }
       } else if (payload.event === "actions") {
         renderActions(payload.actions || []);
       } else if (payload.event === "artifact_image" && payload.data) {

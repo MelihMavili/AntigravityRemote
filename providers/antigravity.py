@@ -130,8 +130,6 @@ class AntigravityProvider(BaseProvider):
         return res
 
     async def list_models(self) -> list[dict[str, str]]:
-        if not self.cdp_health.get("reachable"):
-            return list(self.cached_models)
         try:
             current, models = await cdp_injector.list_antigravity_models(timeout=4.0)
             if current:
@@ -153,13 +151,48 @@ class AntigravityProvider(BaseProvider):
         return selected
 
     async def list_projects(self) -> list[dict[str, str]]:
+        from pathlib import Path
+
+        items: list[dict[str, str]] = []
+        seen: set[str] = set()
+
+        def _add(path_str: str, tag: str = "") -> None:
+            norm = str(Path(path_str))
+            key = norm.lower()
+            if key in seen:
+                return
+            seen.add(key)
+            name = Path(norm).name or norm
+            label = f"{name} ({tag})" if tag else name
+            items.append({"path": norm, "label": label})
+
         try:
             workspaces = await cdp_injector.list_antigravity_workspaces(timeout=3.0)
+            for w in workspaces:
+                _add(w["path"], "open")
             if workspaces and not self.selected_project:
-                self.selected_project = workspaces[0]["path"]
-            return [{"path": w["path"], "label": w["label"]} for w in workspaces]
+                self.selected_project = str(Path(workspaces[0]["path"]))
         except Exception:
-            return []
+            pass
+
+        # Also include sibling project folders from parent directory (e.g. Projects/*)
+        base_dir = Path(self.selected_project) if self.selected_project else config.PROJECT_DIR
+        if not self.selected_project:
+            _add(str(base_dir))
+            self.selected_project = str(base_dir)
+
+        parent = base_dir.parent
+        if parent.is_dir():
+            try:
+                siblings = sorted(
+                    (p for p in parent.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                    key=lambda p: p.name.lower(),
+                )
+                for sib in siblings[:25]:
+                    _add(str(sib))
+            except OSError:
+                pass
+        return items
 
     def get_selected_project(self) -> str:
         return self.selected_project
