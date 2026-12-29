@@ -140,8 +140,15 @@
     return feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 90;
   }
 
-  function scrollToBottom() {
-    feedEl.scrollTop = feedEl.scrollHeight;
+  function scrollToBottom({ instant = false } = {}) {
+    if (instant) {
+      const prev = feedEl.style.scrollBehavior;
+      feedEl.style.scrollBehavior = "auto";
+      feedEl.scrollTop = feedEl.scrollHeight;
+      feedEl.style.scrollBehavior = prev;
+    } else {
+      feedEl.scrollTop = feedEl.scrollHeight;
+    }
     jumpBtn.classList.add("hidden");
   }
 
@@ -664,18 +671,36 @@
   }
 
   function resetFeed(messages) {
+    const wasAtBottom = isNearBottom() || renderedNodes.size === 0;
+    const prevScrollTop = feedEl.scrollTop;
     renderedNodes.clear();
-    feedEl.innerHTML = "";
-    feedEl.appendChild(emptyEl);
+
+    const frag = document.createDocumentFragment();
+    frag.appendChild(emptyEl);
     if (!messages || messages.length === 0) {
       emptyEl.classList.remove("hidden");
+      feedEl.replaceChildren(frag);
       return;
     }
+
     emptyEl.classList.add("hidden");
     for (const msg of messages) {
-      upsertMessage(msg, { forceScroll: true });
+      const key = messageKey(msg);
+      const node = createMessageNode(msg);
+      renderedNodes.set(key, node);
+      frag.appendChild(node);
     }
-    scrollToBottom();
+
+    const prevBehavior = feedEl.style.scrollBehavior;
+    feedEl.style.scrollBehavior = "auto";
+    feedEl.replaceChildren(frag);
+    if (wasAtBottom) {
+      feedEl.scrollTop = feedEl.scrollHeight;
+      jumpBtn.classList.add("hidden");
+    } else {
+      feedEl.scrollTop = prevScrollTop;
+    }
+    feedEl.style.scrollBehavior = prevBehavior;
   }
 
   // --- Desktop Window Capture, Live Watch & Local Preview ---
