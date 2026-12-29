@@ -931,3 +931,144 @@ async def capture_screenshot(scope: str = "ide", timeout: float = 8.0) -> bytes:
             if not data_b64:
                 raise RuntimeError("CDP Page.captureScreenshot returned no image data")
             return base64.b64decode(data_b64)
+
+
+async def list_antigravity_workspaces(timeout: float = 3.0) -> list[dict[str, str]]:
+    """List open Antigravity IDE workspaces discovered from CDP chat iframe URLs."""
+    from urllib.parse import parse_qs, unquote
+
+    targets = await list_cdp_targets(timeout=timeout)
+    found: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for t in targets:
+        url = str(t.get("url") or "")
+        if "hostVariant=antigravity-ide" not in url and "extensionView=true" not in url:
+            continue
+        parsed = urlparse(url)
+        qs = parse_qs(parsed.query)
+        ws_uri = unquote((qs.get("workspaceUri") or [""])[0])
+        if ws_uri.startswith("file:///"):
+            ws_path = unquote(ws_uri[8:])
+        elif ws_uri.startswith("file://"):
+            ws_path = unquote(ws_uri[7:])
+        else:
+            ws_path = ws_uri
+        # Extract /c/<conv_id> if present
+        conv_id = ""
+        if "/c/" in parsed.path:
+            conv_id = parsed.path.split("/c/", 1)[1].split("/", 1)[0]
+        if ws_path and ws_path not in seen:
+            seen.add(ws_path)
+            short = ws_path.rstrip("/\\").split("/")[-1].split("\\")[-1] or ws_path
+            found.append(
+                {
+                    "path": ws_path,
+                    "label": f"{short} ({ws_path})",
+                    "conversation_id": conv_id,
+                }
+            )
+    return found
+
+
+_READ_MODEL_TRIGGER_JS = """
+(() => {
+  const el = document.querySelector('[data-testid="model-selector-trigger"]');
+  if (!el) return { found: false, current: '' };
+  return { found: true, current: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim() };
+})()
+"""
+
+_OPEN_AND_LIST_MODELS_JS = """
+(async () => {
+  const trigger = document.querySelector('[data-testid="model-selector-trigger"]');
+  if (!trigger) return { ok: false, current: '', models: [] };
+  const current = (trigger.innerText || trigger.textContent || '').replace(/\\s+/g, ' ').trim();
+  trigger.click();
+  await new Promise(r => setTimeout(r, 180));
+  const items = [];
+  const seen = new Set();
+  const containers = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
+  const scopeList = containers.length > 0 ? Array.from(containers) : [document];
+  for (const sc of scopeList) {
+    for (const el of sc.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], button')) {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (el === trigger) continue;
+      const raw = (el.innerText || el.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
+      if (!raw || raw.length > 55 || seen.has(raw)) continue;
+      if (/^(new|settings|cancel|close|auto)$/i.test(raw)) continue;
+      seen.add(raw);
+      items.push(raw);
+    }
+  }
+  // Close popover cleanly
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+  return { ok: true, current, models: items.slice(0, 30) };
+})()
+"""
+
+
+def _build_select_model_js(model_label: str) -> str:
+    target_json = json.dumps(model_label.strip().lower())
+    return f"""
+(async () => {{
+  const wanted = {target_json};
+  const trigger = document.querySelector('[data-testid="model-selector-trigger"]');
+  if (!trigger) return {{ ok: false, error: 'Model selector button not found' }};
+  trigger.click();
+  await new Promise(r => setTimeout(r, 200));
+  const containers = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
+  const scopeList = containers.length > 0 ? Array.from(containers) : [document];
+  for (const sc of scopeList) {{
+    for (const el of sc.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], button')) {{
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || el === trigger) continue;
+      const firstLine = (el.innerText || el.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
+      if (firstLine.toLowerCase() === wanted || firstLine.toLowerCase().includes(wanted)) {{
+        el.click();
+        return {{ ok: true, selected: firstLine }};
+      }}
+    }}
+  }}
+  document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', code: 'Escape', bubbles: true }}));
+  return {{ ok: false, error: 'Model option not found in menu' }};
+}})()
+"""
+
+
+async def list_antigravity_models(timeout: float = 4.0) -> tuple[str, list[dict[str, str]]]:
+    """Return (current_model_label, [{id, label}]) from the live Antigravity IDE chat."""
+    health = await check_cdp_health(timeout=timeout)
+    mt = health.get("matched_target")
+    if not health.get("reachable") or not mt:
+        return "", []
+    ws_url = str(mt["ws_url"])
+    _assert_local_ws_url(ws_url)
+    client_timeout = aiohttp.ClientTimeout(total=timeout + 3.0)
+    async with aiohttp.ClientSession(timeout=client_timeout) as session:
+        async with session.ws_connect(ws_url) as ws:
+            cdp = CDPClient(ws)
+            res = await cdp.evaluate(_OPEN_AND_LIST_MODELS_JS, timeout=timeout)
+            if not isinstance(res, dict) or not res.get("ok"):
+                return "", []
+            current = str(res.get("current") or "")
+            models = [{"id": m, "label": m} for m in (res.get("models") or [])]
+            return current, models
+
+
+async def select_antigravity_model(model_label: str, timeout: float = 5.0) -> str:
+    """Click a model option in Antigravity IDE's model selector over CDP."""
+    health = await check_cdp_health(timeout=timeout)
+    mt = health.get("matched_target")
+    if not health.get("reachable") or not mt:
+        raise ConnectionError("Antigravity IDE CDP is not reachable")
+    ws_url = str(mt["ws_url"])
+    _assert_local_ws_url(ws_url)
+    client_timeout = aiohttp.ClientTimeout(total=timeout + 3.0)
+    async with aiohttp.ClientSession(timeout=client_timeout) as session:
+        async with session.ws_connect(ws_url) as ws:
+            cdp = CDPClient(ws)
+            res = await cdp.evaluate(_build_select_model_js(model_label), timeout=timeout)
+            if not isinstance(res, dict) or not res.get("ok"):
+                raise RuntimeError(str((res or {}).get("error") or "Failed to switch model"))
+            return str(res.get("selected") or model_label)

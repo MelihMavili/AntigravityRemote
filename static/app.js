@@ -265,7 +265,7 @@
 
   async function loadProjects() {
     if (!projectSelectEl) return;
-    if (activeProviderId === "antigravity" || activeProviderId === "chatgpt_web") {
+    if (activeProviderId === "chatgpt_web") {
       projectSelectEl.classList.add("hidden");
       syncComposerControlsVisibility();
       return;
@@ -437,6 +437,117 @@
     return `${msg.conversation_id || ""}:${msg.created_at || ""}:${msg.type}:${(msg.text || "").slice(0, 32)}`;
   }
 
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function formatInlineMarkdown(raw) {
+    let s = escapeHtml(raw);
+    // Inline code first so bold/italic inside code spans are untouched
+    const codeTokens = [];
+    s = s.replace(/`([^`\n]+)`/g, (_, code) => {
+      const idx = codeTokens.length;
+      codeTokens.push(`<code>${code}</code>`);
+      return `\u0000CODE${idx}\u0000`;
+    });
+    // Safe http/https markdown links [label](https://...)
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    // Bold **text**
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    // Italic *text*
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    // Restore inline code
+    s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+    return s;
+  }
+
+  function renderMarkdownSafe(text) {
+    const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    let inCode = false;
+    let codeBuf = [];
+    let listTag = null;
+    let paraBuf = [];
+
+    const flushPara = () => {
+      if (paraBuf.length > 0) {
+        out.push(`<p>${paraBuf.map(formatInlineMarkdown).join("<br>")}</p>`);
+        paraBuf = [];
+      }
+    };
+    const flushList = () => {
+      if (listTag) {
+        out.push(`</${listTag}>`);
+        listTag = null;
+      }
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("```")) {
+        flushPara();
+        flushList();
+        if (inCode) {
+          out.push(`<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`);
+          codeBuf = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(line);
+        continue;
+      }
+      if (!trimmed) {
+        flushPara();
+        flushList();
+        continue;
+      }
+      if (/^#{1,3}\s+/.test(trimmed)) {
+        flushPara();
+        flushList();
+        const level = trimmed.match(/^(#{1,3})/)[1].length;
+        out.push(`<h${level}>${formatInlineMarkdown(trimmed.replace(/^#{1,3}\s+/, ""))}</h${level}>`);
+        continue;
+      }
+      if (/^[-*]\s+/.test(trimmed)) {
+        flushPara();
+        if (listTag !== "ul") {
+          flushList();
+          out.push("<ul>");
+          listTag = "ul";
+        }
+        out.push(`<li>${formatInlineMarkdown(trimmed.replace(/^[-*]\s+/, ""))}</li>`);
+        continue;
+      }
+      if (/^\d+\.\s+/.test(trimmed)) {
+        flushPara();
+        if (listTag !== "ol") {
+          flushList();
+          out.push("<ol>");
+          listTag = "ol";
+        }
+        out.push(`<li>${formatInlineMarkdown(trimmed.replace(/^\d+\.\s+/, ""))}</li>`);
+        continue;
+      }
+      flushList();
+      paraBuf.push(line);
+    }
+
+    flushPara();
+    flushList();
+    if (inCode && codeBuf.length > 0) {
+      out.push(`<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`);
+    }
+    return out.join("");
+  }
+
   function createMessageNode(msg) {
     const article = document.createElement("article");
     article.className = "msg";
@@ -469,9 +580,13 @@
     meta.append(roleSpan, timeSpan);
     article.appendChild(meta);
 
-    const body = document.createElement("p");
+    const body = document.createElement("div");
     body.className = "msg-body";
-    body.textContent = msg.text || "";
+    if (msg.type === "USER_INPUT") {
+      body.textContent = msg.text || "";
+    } else {
+      body.innerHTML = renderMarkdownSafe(msg.text || "");
+    }
     article.appendChild(body);
 
     if (Array.isArray(msg.tools) && msg.tools.length > 0) {

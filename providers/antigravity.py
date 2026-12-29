@@ -29,6 +29,9 @@ class AntigravityProvider(BaseProvider):
             "error": "Not checked yet",
         }
         self.pending_actions: list[dict[str, Any]] = []
+        self.selected_model: str = ""
+        self.cached_models: list[dict[str, str]] = []
+        self.selected_project: str = ""
         self._cdp_task: asyncio.Task[None] | None = None
         self._action_task: asyncio.Task[None] | None = None
 
@@ -125,3 +128,55 @@ class AntigravityProvider(BaseProvider):
         await asyncio.sleep(0.35)
         await self.refresh_actions()
         return res
+
+    async def list_models(self) -> list[dict[str, str]]:
+        if not self.cdp_health.get("reachable"):
+            return list(self.cached_models)
+        try:
+            current, models = await cdp_injector.list_antigravity_models(timeout=4.0)
+            if current:
+                self.selected_model = current
+            if models:
+                self.cached_models = models
+        except Exception as exc:
+            logger.debug("Antigravity list_models failed: %s", exc)
+        return list(self.cached_models)
+
+    def get_selected_model(self) -> str:
+        return self.selected_model
+
+    async def set_model(self, model_id: str) -> str:
+        if not model_id.strip():
+            return self.selected_model
+        selected = await cdp_injector.select_antigravity_model(model_id.strip())
+        self.selected_model = selected
+        return selected
+
+    async def list_projects(self) -> list[dict[str, str]]:
+        try:
+            workspaces = await cdp_injector.list_antigravity_workspaces(timeout=3.0)
+            if workspaces and not self.selected_project:
+                self.selected_project = workspaces[0]["path"]
+            return [{"path": w["path"], "label": w["label"]} for w in workspaces]
+        except Exception:
+            return []
+
+    def get_selected_project(self) -> str:
+        return self.selected_project
+
+    async def set_project(self, directory: str) -> str:
+        import os
+        import subprocess
+
+        target = os.path.expanduser(directory.strip())
+        if not target or not os.path.isdir(target):
+            raise ValueError(f"Directory does not exist: {target!r}")
+        self.selected_project = target
+        # Open the folder in Antigravity IDE (reuses CDP debug session)
+        if config.ANTIGRAVITY_EXE and config.ANTIGRAVITY_EXE.exists():
+            subprocess.Popen(
+                [str(config.ANTIGRAVITY_EXE), target],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        return self.selected_project

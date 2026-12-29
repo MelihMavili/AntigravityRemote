@@ -348,9 +348,14 @@ def build_app(
             )
         model_id = str(body.get("model") or "").strip()
         prov = state.active_provider
-        selected = await prov.set_model(model_id)
-        logger.info("[%s] Selected model: %r", prov.id, selected or "default")
-        return web.json_response({"ok": True, "provider": prov.id, "selected": selected})
+        try:
+            selected = await prov.set_model(model_id)
+            logger.info("[%s] Selected model: %r", prov.id, selected or "default")
+            return web.json_response({"ok": True, "provider": prov.id, "selected": selected})
+        except ConnectionError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=503)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
     async def api_projects(_request: web.Request) -> web.Response:
         prov = state.active_provider

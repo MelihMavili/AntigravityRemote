@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -24,6 +25,28 @@ logger = logging.getLogger("antigravity_remote.watcher")
 EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 RELEVANT_TYPES = {"USER_INPUT", "PLANNER_RESPONSE", "ERROR_MESSAGE"}
+
+
+_METADATA_BLOCK_RE = re.compile(
+    r"<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>", re.DOTALL | re.IGNORECASE
+)
+_SYSTEM_BLOCK_RE = re.compile(
+    r"<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>", re.DOTALL | re.IGNORECASE
+)
+_USER_REQ_TAG_RE = re.compile(r"</?USER_REQUEST>", re.IGNORECASE)
+
+
+def _clean_user_input(text: str) -> str:
+    """Strip internal XML metadata wrappers from USER_INPUT transcript entries."""
+    cleaned = _METADATA_BLOCK_RE.sub("", text)
+    cleaned = _SYSTEM_BLOCK_RE.sub("", cleaned)
+    cleaned = _USER_REQ_TAG_RE.sub("", cleaned)
+    # Remove boilerplate notice prefix if present after stripping blocks
+    cleaned = cleaned.replace(
+        "The following is a  not actually sent by the user. It is provided by the system as important information to pay attention to.",
+        "",
+    )
+    return cleaned.strip()
 
 
 def _stringify_content(value: Any) -> str:
@@ -130,9 +153,10 @@ def parse_record(raw: dict[str, Any], conversation_id: str) -> dict[str, Any] | 
         else:
             return None
     else:  # USER_INPUT
-        if not content:
+        cleaned = _clean_user_input(content)
+        if not cleaned:
             return None
-        display_text = content
+        display_text = cleaned
 
     return {
         "conversation_id": conversation_id,
