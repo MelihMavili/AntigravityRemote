@@ -82,9 +82,8 @@ Tap the **☰** menu on your phone under **Active Agent** to switch live between
 | **OpenCode** | Local REST + SSE (`127.0.0.1:4096`) | Run `opencode serve --hostname 127.0.0.1 --port 4096` *(optional: `OPENCODE_SERVER_PASSWORD`, `OPENCODE_PORT`)* |
 | **Claude Code (CLI)** | Local `claude -p --output-format stream-json` | Install Anthropic `claude` CLI in `PATH` *(optional: `CLAUDE_BIN`, `AGENT_WORKDIR`)* |
 | **Codex (CLI)** | Local `codex exec --json` | Install OpenAI `codex` CLI in `PATH` *(optional: `CODEX_BIN`, `AGENT_WORKDIR`)* |
-| **ChatGPT (Browser CDP)** | Local Chrome/Edge CDP (`127.0.0.1:9223`) | Launch Chrome/Edge with `--remote-debugging-port=9223 --remote-debugging-address=127.0.0.1` and open `chatgpt.com` *(optional: `CHATGPT_CDP_PORT`)* |
 
-*(You can also set `REMOTE_DEFAULT_PROVIDER=opencode` — or `claude_code`, `codex_cli`, `chatgpt_web` — before starting the server.)*
+*(You can also set `REMOTE_DEFAULT_PROVIDER=opencode` — or `claude_code`, `codex_cli` — before starting the server.)*
 
 ## Updating Selectors After an IDE Update
 

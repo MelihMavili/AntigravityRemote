@@ -2,7 +2,7 @@
 
 > **Dil:** [English Guide](GUIDE.md) | Türkçe Kılavuz | [README](README.tr.md)
 
-Bu kılavuz; Windows 11, Ubuntu/Linux ve macOS üzerinde **Antigravity Remote** panelini sıfırdan kurup **Antigravity IDE, OpenCode, Claude Code, Codex CLI ve ChatGPT** ile telefonunuzdan güvenle kullanmanız için hazırlanmıştır.
+Bu kılavuz; Windows 11, Ubuntu/Linux ve macOS üzerinde **Antigravity Remote** panelini sıfırdan kurup **Antigravity IDE, OpenCode, Claude Code ve Codex CLI** ile telefonunuzdan güvenle kullanmanız için hazırlanmıştır.
 
 ---
 
@@ -99,13 +99,6 @@ chmod +x install.sh start.sh stop.sh
    codex login
    ```
 2. Paneli başlatıp telefondan **☰ → Active Agent → Codex (CLI)** seçin.
-
-### E) ChatGPT (Tarayıcı CDP — API Anahtarsız)
-1. Chrome veya Edge'i yerel CDP bayrağıyla açıp `chatgpt.com` sekmesinde oturum açın:
-   ```bash
-   chrome --remote-debugging-port=9223 --remote-debugging-address=127.0.0.1
-   ```
-2. Telefondan **☰ → Active Agent → ChatGPT (Browser CDP)** seçin.
 
 ---
 

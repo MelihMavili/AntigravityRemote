@@ -81,9 +81,8 @@ Telefonunuzdaki **☰** menüsünün **Active Agent** bölümünden sunucuyu yen
 | **OpenCode** | Yerel REST + SSE (`127.0.0.1:4096`) | `opencode serve --hostname 127.0.0.1 --port 4096` çalıştırın *(opsiyonel: `OPENCODE_SERVER_PASSWORD`, `OPENCODE_PORT`)* |
 | **Claude Code (CLI)** | Yerel `claude -p --output-format stream-json` | `claude` CLI'nin `PATH` içinde kurulu olması yeterli *(opsiyonel: `CLAUDE_BIN`, `AGENT_WORKDIR`)* |
 | **Codex (CLI)** | Yerel `codex exec --json` | `codex` CLI'nin `PATH` içinde kurulu olması yeterli *(opsiyonel: `CODEX_BIN`, `AGENT_WORKDIR`)* |
-| **ChatGPT (Browser CDP)** | Yerel Chrome/Edge CDP (`127.0.0.1:9223`) | Chrome/Edge'i `--remote-debugging-port=9223 --remote-debugging-address=127.0.0.1` ile açıp `chatgpt.com` sekmesini açın *(opsiyonel: `CHATGPT_CDP_PORT`)* |
 
-*(Başlangıçta varsayılan ajanı belirlemek için `REMOTE_DEFAULT_PROVIDER=opencode` — veya `claude_code`, `codex_cli`, `chatgpt_web` — ortam değişkenini kullanabilirsiniz.)*
+*(Başlangıçta varsayılan ajanı belirlemek için `REMOTE_DEFAULT_PROVIDER=opencode` — veya `claude_code`, `codex_cli` — ortam değişkenini kullanabilirsiniz.)*
 
 ## IDE Güncellemesi Sonrası Seçici Yenileme
 

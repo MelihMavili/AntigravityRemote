@@ -28,7 +28,6 @@ import window_capture
 from providers import (
     AntigravityProvider,
     BaseProvider,
-    ChatGPTWebProvider,
     ClaudeCodeProvider,
     CodexCLIProvider,
     OpenCodeProvider,
@@ -161,7 +160,6 @@ class RemoteAppState:
             "codex_cli": CodexCLIProvider(
                 on_event=self.on_provider_event, bin_override=codex_bin_override
             ),
-            "chatgpt_web": ChatGPTWebProvider(on_event=self.on_provider_event),
         }
         default_p = os.environ.get("REMOTE_DEFAULT_PROVIDER", "antigravity").strip().lower()
         self.active_provider_id: str = (

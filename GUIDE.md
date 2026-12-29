@@ -2,7 +2,7 @@
 
 > **Language:** English Guide | [Türkçe Kılavuz](GUIDE.tr.md) | [README](README.md)
 
-Complete setup and usage guide for **Antigravity Remote** across **Windows 11, Ubuntu/Linux, and macOS** with **Antigravity IDE, OpenCode, Claude Code, Codex CLI, and ChatGPT**.
+Complete setup and usage guide for **Antigravity Remote** across **Windows 11, Ubuntu/Linux, and macOS** with **Antigravity IDE, OpenCode, Claude Code, and Codex CLI**.
 
 ---
 
@@ -94,12 +94,6 @@ npm install -g @openai/codex
 codex login
 ```
 Select **Codex (CLI)** in the **☰** menu.
-
-### E) ChatGPT (Browser CDP — No API Key Required)
-```bash
-chrome --remote-debugging-port=9223 --remote-debugging-address=127.0.0.1
-```
-Sign into `chatgpt.com` in that browser window, then select **ChatGPT (Browser CDP)** in the **☰** menu.
 
 ---
 

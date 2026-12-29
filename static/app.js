@@ -315,11 +315,6 @@
 
   async function loadProjects() {
     if (!projectSelectEl) return;
-    if (activeProviderId === "chatgpt_web") {
-      projectSelectEl.classList.add("hidden");
-      syncComposerControlsVisibility();
-      return;
-    }
     try {
       const resp = await fetch("/api/projects");
       const data = await resp.json();
@@ -617,9 +612,7 @@
         ? "OpenCode"
         : (activeProviderId === "claude_code"
           ? "Claude"
-          : (activeProviderId === "codex_cli"
-            ? "Codex"
-            : (activeProviderId === "chatgpt_web" ? "ChatGPT" : "Antigravity")));
+          : (activeProviderId === "codex_cli" ? "Codex" : "Antigravity"));
     }
 
     const meta = document.createElement("div");
