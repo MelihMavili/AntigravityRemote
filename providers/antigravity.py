@@ -30,7 +30,8 @@ class AntigravityProvider(BaseProvider):
         }
         self.pending_actions: list[dict[str, Any]] = []
         self.selected_model: str = ""
-        self.cached_models: list[dict[str, str]] = []
+        self.selected_effort: str = ""
+        self.cached_models: list[dict[str, Any]] = []
         self.selected_project: str = ""
         self._cdp_task: asyncio.Task[None] | None = None
         self._action_task: asyncio.Task[None] | None = None
@@ -129,11 +130,13 @@ class AntigravityProvider(BaseProvider):
         await self.refresh_actions()
         return res
 
-    async def list_models(self) -> list[dict[str, str]]:
+    async def list_models(self) -> list[dict[str, Any]]:
         try:
-            current, models = await cdp_injector.list_antigravity_models(timeout=4.0)
+            current, current_effort, models = await cdp_injector.list_antigravity_models(timeout=4.0)
             if current:
                 self.selected_model = current
+            if current_effort:
+                self.selected_effort = current_effort
             if models:
                 self.cached_models = models
         except Exception as exc:
@@ -143,11 +146,23 @@ class AntigravityProvider(BaseProvider):
     def get_selected_model(self) -> str:
         return self.selected_model
 
-    async def set_model(self, model_id: str) -> str:
-        if not model_id.strip():
+    def get_effort_options(self) -> list[str]:
+        return ["Low", "Medium", "High", "Extra High"]
+
+    def get_selected_effort(self) -> str:
+        return self.selected_effort
+
+    async def set_model(self, model_id: str, effort: str = "") -> str:
+        target_model = model_id.strip() or self.selected_model
+        if not target_model:
             return self.selected_model
-        selected = await cdp_injector.select_antigravity_model(model_id.strip())
-        self.selected_model = selected
+        target_effort = effort.strip() or self.selected_effort
+        selected = await cdp_injector.select_antigravity_model(
+            target_model, effort=target_effort
+        )
+        self.selected_model = target_model
+        if target_effort:
+            self.selected_effort = target_effort
         return selected
 
     async def list_projects(self) -> list[dict[str, str]]:

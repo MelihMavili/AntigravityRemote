@@ -59,7 +59,7 @@ class BaseProvider(ABC):
     ) -> dict[str, Any]:
         """Approve or reject a pending action."""
 
-    async def list_models(self) -> list[dict[str, str]]:
+    async def list_models(self) -> list[dict[str, Any]]:
         """Optional: return available models [{id, label}] for this provider."""
         return []
 
@@ -67,8 +67,16 @@ class BaseProvider(ABC):
         """Optional: return currently selected model id (empty string = default)."""
         return ""
 
-    async def set_model(self, model_id: str) -> str:
-        """Optional: select active model id for subsequent prompts."""
+    def get_effort_options(self) -> list[str]:
+        """Optional: return supported reasoning/effort levels (e.g. Low, Medium, High, Extra High)."""
+        return []
+
+    def get_selected_effort(self) -> str:
+        """Optional: return currently selected effort level."""
+        return ""
+
+    async def set_model(self, model_id: str, effort: str = "") -> str:
+        """Optional: select active model id (and optional effort) for subsequent prompts."""
         return ""
 
     async def list_projects(self) -> list[dict[str, str]]:

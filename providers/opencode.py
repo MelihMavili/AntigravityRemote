@@ -55,15 +55,26 @@ def _extract_message_text(parts: Any) -> tuple[str, list[str]]:
 
 
 def _normalize_opencode_message(raw: dict[str, Any], session_id: str) -> dict[str, Any] | None:
-    """Convert an OpenCode message object ({info, parts} or flat dict) to UI format."""
+    """Convert an OpenCode v2 or v1 message object to UI format.
+
+    OpenCode v2 schema:
+      {"id": "msg_...", "type": "user"|"assistant", "time": {"created": ms},
+       "content": [{"type": "reasoning"|"text"|"tool", "text": "...", "name": "..."}]}
+    """
     info = raw.get("info") if isinstance(raw.get("info"), dict) else raw
-    parts = raw.get("parts") if isinstance(raw.get("parts"), list) else []
+    parts = (
+        raw.get("content")
+        if isinstance(raw.get("content"), list)
+        else (raw.get("parts") if isinstance(raw.get("parts"), list) else [])
+    )
 
     if info.get("synthetic") is True or raw.get("synthetic") is True:
         return None
 
     role = str(
-        info.get("role")
+        info.get("type")
+        or info.get("role")
+        or raw.get("type")
         or raw.get("role")
         or raw.get("author")
         or ""
@@ -80,8 +91,10 @@ def _normalize_opencode_message(raw: dict[str, Any], session_id: str) -> dict[st
     if not text and isinstance(raw.get("content"), str):
         text = raw["content"].strip()
 
-    # Filter out internal OpenCode server-restart synthetic prompts
-    if text.startswith("The server restarted while you were working."):
+    # Filter out internal OpenCode synthetic system notices
+    if text.startswith("The server restarted while you were working.") or text.startswith(
+        "Today's date is now:"
+    ):
         return None
 
     if error_obj:
@@ -435,7 +448,7 @@ class OpenCodeProvider(BaseProvider):
     def get_selected_model(self) -> str:
         return self.selected_model
 
-    async def set_model(self, model_id: str) -> str:
+    async def set_model(self, model_id: str, effort: str = "") -> str:
         self.selected_model = model_id.strip()
         return self.selected_model
 
@@ -465,15 +478,34 @@ class OpenCodeProvider(BaseProvider):
                     self.recent_messages = cleaned
                     return
 
-                prev_map = {
-                    (m.get("step_index"), m.get("type")): m.get("text")
-                    for m in self.recent_messages
-                }
-                self.recent_messages = cleaned
-                for m in cleaned:
-                    k = (m.get("step_index"), m.get("type"))
-                    if prev_map.get(k) != m.get("text"):
-                        await self.emit({"event": "message", "data": m})
+                if cleaned != self.recent_messages:
+                    prev_ids = [m.get("step_index") for m in self.recent_messages]
+                    new_ids = [m.get("step_index") for m in cleaned]
+                    # If order changed or a temporary local optimistic echo was replaced, re-sync cleanly
+                    order_changed = (
+                        len(new_ids) < len(prev_ids)
+                        or any(str(pid or "").startswith("local_") for pid in prev_ids)
+                        or new_ids[: len(prev_ids)] != prev_ids
+                    )
+                    prev_map = {
+                        (m.get("step_index"), m.get("type")): m.get("text")
+                        for m in self.recent_messages
+                    }
+                    self.recent_messages = cleaned
+                    if order_changed:
+                        await self.emit(
+                            {
+                                "event": "conversation_switched",
+                                "conversation_id": session_id,
+                                "status": self.agent_status,
+                                "messages": list(self.recent_messages),
+                            }
+                        )
+                    else:
+                        for m in cleaned:
+                            k = (m.get("step_index"), m.get("type"))
+                            if prev_map.get(k) != m.get("text"):
+                                await self.emit({"event": "message", "data": m})
         except Exception as exc:
             logger.debug("Failed to load OpenCode history: %s", exc)
 

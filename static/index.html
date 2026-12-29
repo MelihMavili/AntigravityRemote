@@ -9,7 +9,7 @@
   <title>Antigravity Remote</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=11">
+  <link rel="stylesheet" href="/static/style.css?v=12">
 </head>
 <body>
   <div class="app-shell">
@@ -89,6 +89,7 @@
           <select id="model-select" class="pill-select hidden" aria-label="Select model">
             <option value="">Model: Auto</option>
           </select>
+          <select id="effort-select" class="pill-select pill-select-sm hidden" aria-label="Select reasoning effort"></select>
         </div>
         <form id="prompt-form" class="composer" autocomplete="off">
           <textarea
@@ -220,6 +221,6 @@
     <div id="toast" class="toast hidden" role="status" aria-live="assertive"></div>
   </div>
 
-  <script src="/static/app.js?v=11" defer></script>
+  <script src="/static/app.js?v=12" defer></script>
 </body>
 </html>

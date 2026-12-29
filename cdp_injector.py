@@ -981,67 +981,118 @@ _READ_MODEL_TRIGGER_JS = """
 _OPEN_AND_LIST_MODELS_JS = """
 (async () => {
   const trigger = document.querySelector('[data-testid="model-selector-trigger"]');
-  if (!trigger) return { ok: false, current: '', models: [] };
-  const current = (trigger.innerText || trigger.textContent || '').replace(/\\s+/g, ' ').trim();
+  if (!trigger) return { ok: false, current: '', currentEffort: '', models: [] };
+  const currentRaw = (trigger.innerText || trigger.textContent || '').replace(/\\s+/g, ' ').trim();
+  const effortMatch = currentRaw.match(/\\b(Extra High|XHigh|High|Medium|Low)\\b/i);
+  const currentEffort = effortMatch ? effortMatch[1] : '';
+  const currentModel = currentRaw.replace(/\\b(Extra High|XHigh|High|Medium|Low)\\b/gi, '').replace(/\\s+/g, ' ').trim();
+
   trigger.click();
-  await new Promise(r => setTimeout(r, 180));
-  const items = [];
+  await new Promise(r => setTimeout(r, 200));
+  const models = [];
   const seen = new Set();
-  const containers = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
-  const scopeList = containers.length > 0 ? Array.from(containers) : [document];
-  for (const sc of scopeList) {
-    for (const el of sc.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], button')) {
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) continue;
-      if (el === trigger) continue;
-      const raw = (el.innerText || el.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
-      if (!raw || raw.length > 55 || seen.has(raw)) continue;
-      if (/^(new|settings|cancel|close|auto)$/i.test(raw)) continue;
-      seen.add(raw);
-      items.push(raw);
-    }
+  const rows = document.querySelectorAll('[data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"]');
+  for (const el of rows) {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const isOrch = el.getAttribute('data-testid') === 'model-selector-orchestrator';
+    const rawFirst = (el.innerText || el.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
+    const cleanName = isOrch
+      ? 'Orchestrator'
+      : rawFirst.replace(/\\b(Extra High|XHigh|High|Medium|Low|New)\\b/gi, '').replace(/\\s+/g, ' ').trim();
+    if (!cleanName || seen.has(cleanName)) continue;
+    seen.add(cleanName);
+    models.push({ id: cleanName, label: cleanName, has_effort: !isOrch });
   }
-  // Close popover cleanly
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
-  return { ok: true, current, models: items.slice(0, 30) };
+  return { ok: true, current: currentModel, currentEffort, models };
 })()
 """
 
 
-def _build_select_model_js(model_label: str) -> str:
-    target_json = json.dumps(model_label.strip().lower())
+def _build_select_model_js(model_label: str, effort: str = "") -> str:
+    cfg_json = json.dumps(
+        {
+            "wantedModel": model_label.strip().lower(),
+            "wantedEffort": effort.strip().lower(),
+        }
+    )
     return f"""
 (async () => {{
-  const wanted = {target_json};
+  const cfg = {cfg_json};
   const trigger = document.querySelector('[data-testid="model-selector-trigger"]');
   if (!trigger) return {{ ok: false, error: 'Model selector button not found' }};
   trigger.click();
-  await new Promise(r => setTimeout(r, 200));
-  const containers = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
-  const scopeList = containers.length > 0 ? Array.from(containers) : [document];
-  for (const sc of scopeList) {{
-    for (const el of sc.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], button')) {{
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0 || el === trigger) continue;
-      const firstLine = (el.innerText || el.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
-      if (firstLine.toLowerCase() === wanted || firstLine.toLowerCase().includes(wanted)) {{
-        el.click();
-        return {{ ok: true, selected: firstLine }};
-      }}
+  await new Promise(r => setTimeout(r, 220));
+
+  const rows = Array.from(document.querySelectorAll('[data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"]'));
+  let targetRow = null;
+  let isOrch = false;
+  for (const el of rows) {{
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const orch = el.getAttribute('data-testid') === 'model-selector-orchestrator';
+    const firstLine = (el.innerText || el.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
+    const clean = orch
+      ? 'orchestrator'
+      : firstLine.replace(/\\b(Extra High|XHigh|High|Medium|Low|New)\\b/gi, '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    if (clean === cfg.wantedModel || clean.includes(cfg.wantedModel)) {{
+      targetRow = el;
+      isOrch = orch;
+      break;
     }}
   }}
-  document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', code: 'Escape', bubbles: true }}));
-  return {{ ok: false, error: 'Model option not found in menu' }};
+
+  if (!targetRow) {{
+    document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', code: 'Escape', bubbles: true }}));
+    return {{ ok: false, error: 'Model option not found in menu' }};
+  }}
+
+  if (isOrch || !cfg.wantedEffort) {{
+    targetRow.click();
+    await new Promise(r => setTimeout(r, 120));
+    const after = (trigger.innerText || '').replace(/\\s+/g, ' ').trim();
+    return {{ ok: true, selected: after || cfg.wantedModel }};
+  }}
+
+  // Hover model row to open its effort submenu (Low / Medium / High / Extra High)
+  const rect = targetRow.getBoundingClientRect();
+  for (const ev of ['pointerenter', 'pointermove', 'mouseenter', 'mousemove', 'focus']) {{
+    targetRow.dispatchEvent(new MouseEvent(ev, {{ bubbles: true, clientX: rect.x + 20, clientY: rect.y + 10 }}));
+  }}
+  await new Promise(r => setTimeout(r, 280));
+
+  const menus = Array.from(document.querySelectorAll('[role="menu"]'));
+  const subMenu = menus.length > 1 ? menus[menus.length - 1] : document;
+  const effItems = Array.from(subMenu.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], button'));
+  let clickedEffort = false;
+  for (const item of effItems) {{
+    const r = item.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const txt = (item.innerText || item.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    const normWanted = cfg.wantedEffort === 'xhigh' ? 'extra high' : cfg.wantedEffort;
+    if (txt === normWanted || txt === cfg.wantedEffort) {{
+      item.click();
+      clickedEffort = true;
+      break;
+    }}
+  }}
+  if (!clickedEffort) {{
+    targetRow.click();
+  }}
+  await new Promise(r => setTimeout(r, 150));
+  const after = (trigger.innerText || '').replace(/\\s+/g, ' ').trim();
+  return {{ ok: true, selected: after || cfg.wantedModel, effortApplied: clickedEffort }};
 }})()
 """
 
 
-async def list_antigravity_models(timeout: float = 4.0) -> tuple[str, list[dict[str, str]]]:
-    """Return (current_model_label, [{id, label}]) from the live Antigravity IDE chat."""
+async def list_antigravity_models(timeout: float = 4.0) -> tuple[str, str, list[dict[str, Any]]]:
+    """Return (current_model, current_effort, models) from the live Antigravity IDE chat."""
     health = await check_cdp_health(timeout=timeout)
     mt = health.get("matched_target")
     if not health.get("reachable") or not mt:
-        return "", []
+        return "", "", []
     ws_url = str(mt["ws_url"])
     _assert_local_ws_url(ws_url)
     client_timeout = aiohttp.ClientTimeout(total=timeout + 3.0)
@@ -1050,14 +1101,17 @@ async def list_antigravity_models(timeout: float = 4.0) -> tuple[str, list[dict[
             cdp = CDPClient(ws)
             res = await cdp.evaluate(_OPEN_AND_LIST_MODELS_JS, timeout=timeout)
             if not isinstance(res, dict) or not res.get("ok"):
-                return "", []
+                return "", "", []
             current = str(res.get("current") or "")
-            models = [{"id": m, "label": m} for m in (res.get("models") or [])]
-            return current, models
+            current_effort = str(res.get("currentEffort") or "")
+            models = list(res.get("models") or [])
+            return current, current_effort, models
 
 
-async def select_antigravity_model(model_label: str, timeout: float = 5.0) -> str:
-    """Click a model option in Antigravity IDE's model selector over CDP."""
+async def select_antigravity_model(
+    model_label: str, effort: str = "", timeout: float = 5.0
+) -> str:
+    """Select a model (and optional effort level) in Antigravity IDE over CDP."""
     health = await check_cdp_health(timeout=timeout)
     mt = health.get("matched_target")
     if not health.get("reachable") or not mt:
@@ -1068,7 +1122,9 @@ async def select_antigravity_model(model_label: str, timeout: float = 5.0) -> st
     async with aiohttp.ClientSession(timeout=client_timeout) as session:
         async with session.ws_connect(ws_url) as ws:
             cdp = CDPClient(ws)
-            res = await cdp.evaluate(_build_select_model_js(model_label), timeout=timeout)
+            res = await cdp.evaluate(
+                _build_select_model_js(model_label, effort=effort), timeout=timeout
+            )
             if not isinstance(res, dict) or not res.get("ok"):
                 raise RuntimeError(str((res or {}).get("error") or "Failed to switch model"))
             return str(res.get("selected") or model_label)

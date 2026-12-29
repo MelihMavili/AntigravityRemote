@@ -793,6 +793,11 @@ body {
   border-color: var(--accent);
 }
 
+.pill-select-sm {
+  flex: 0 0 auto;
+  max-width: 108px;
+}
+
 .composer {
   display: flex;
   align-items: flex-end;

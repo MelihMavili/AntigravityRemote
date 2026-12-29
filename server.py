@@ -335,6 +335,8 @@ def build_app(
                 "ok": True,
                 "provider": prov.id,
                 "selected": prov.get_selected_model(),
+                "effort": prov.get_selected_effort(),
+                "efforts": prov.get_effort_options(),
                 "models": models,
             }
         )
@@ -347,11 +349,19 @@ def build_app(
                 {"ok": False, "error": "Invalid JSON request body"}, status=400
             )
         model_id = str(body.get("model") or "").strip()
+        effort = str(body.get("effort") or "").strip()
         prov = state.active_provider
         try:
-            selected = await prov.set_model(model_id)
-            logger.info("[%s] Selected model: %r", prov.id, selected or "default")
-            return web.json_response({"ok": True, "provider": prov.id, "selected": selected})
+            selected = await prov.set_model(model_id, effort=effort)
+            logger.info("[%s] Selected model: %r (effort=%r)", prov.id, selected or "default", effort or "default")
+            return web.json_response(
+                {
+                    "ok": True,
+                    "provider": prov.id,
+                    "selected": selected,
+                    "effort": prov.get_selected_effort(),
+                }
+            )
         except ConnectionError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=503)
         except Exception as exc:

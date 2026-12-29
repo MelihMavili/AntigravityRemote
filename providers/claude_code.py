@@ -142,7 +142,7 @@ class ClaudeCodeProvider(BaseProvider):
     def get_selected_model(self) -> str:
         return self.selected_model
 
-    async def set_model(self, model_id: str) -> str:
+    async def set_model(self, model_id: str, effort: str = "") -> str:
         self.selected_model = model_id.strip()
         return self.selected_model
 
